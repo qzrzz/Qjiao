@@ -10,7 +10,7 @@
 import AppKit
 import MarkdownEngine
 import MarkdownEngineCodeBlocks
-import SwiftUI
+import Combine
 
 /// Markdown 文件的编辑模式：所见即所得，或源码编辑（可叠加预览）。
 enum MarkdownEditorMode: String, CaseIterable, Identifiable {
@@ -119,57 +119,141 @@ struct MarkdownLocalImageProvider: EmbeddedImageProvider {
 }
 
 /// SwiftUI 包装的 WYSIWYG Markdown 编辑器。
-struct MarkdownWysiwygEditor: View {
-    @ObservedObject var file: FileTab
-    @ObservedObject private var themeChanges = Theme.changes
-    @Environment(\.colorScheme) private var colorScheme
-
-    let themeName: String
-    var isFocused: Bool = true
+/// 持有引擎对象与编辑器生命周期，直接操作本窗格的 NSTextView。
+final class NativeMarkdownWysiwygView: NSView {
+    let file: FileTab
+    let palette: EditorPalette
+    private var engine: NativeTextViewWrapper?
+    private var coordinator: NativeTextViewCoordinator?
+    private(set) var scrollView: NSScrollView?
+    private var subscriptions = Set<AnyCancellable>()
+    private var visible = true
+    private var active = false
+    private var focused = false
+    private var needsInitialUpdate = true
+    private var scheduled = false
     var onFocused: () -> Void = {}
 
-    @State private var wikiLinkActive = false
-
-    private var palette: EditorPalette {
-        .theme(themeName: themeName, dark: colorScheme == .dark)
-    }
-
-    private var font: NSFont {
-        TerminalFont.current()
-    }
-
-    var body: some View {
-        NativeTextViewWrapper(
-            text: textBinding,
-            isWikiLinkActive: $wikiLinkActive,
+    init(file: FileTab, palette: EditorPalette, font: NSFont) {
+        self.file = file
+        self.palette = palette
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = palette.background.cgColor
+        let input = NativeTextViewWrapper(
+            text: MarkdownEditorBinding(get: { [weak file] in file?.text ?? "" },
+                                       set: { [weak self] text in self?.acceptEdit(text) }),
             configuration: configuration,
             fontName: font.fontName,
             fontSize: font.pointSize,
             documentId: file.path,
-            onPasteImage: { pasteboard in
-                MarkdownImageInsert.snippet(from: pasteboard, markdownPath: file.path)
+            onPasteImage: { [weak file] pasteboard in
+                guard let file else { return nil }
+                return MarkdownImageInsert.snippet(from: pasteboard, markdownPath: file.path)
             },
-            onTextMutation: { _ in onFocused() },
-            onPersistScrollOffset: { _, offsetY in
-                file.editorState.scrollY = Double(offsetY)
+            onPersistScrollOffset: { [weak self] _, offset in
+                guard let self, file.markdownEditorOwner === self else { return }
+                file.editorState.scrollY = Double(offset)
             },
-            restoreScrollOffset: { _ in
-                file.editorState.scrollY.map { CGFloat($0) }
-            }
+            restoreScrollOffset: { [weak file] _ in file?.editorState.scrollY.map { CGFloat($0) } }
         )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .id(themeIdentity)
-        .background {
-            WysiwygFocusBridge(isFocused: isFocused, onFocused: onFocused)
+        engine = input
+        let coordinator = input.makeCoordinator()
+        self.coordinator = coordinator
+        let scroll = input.makeScrollView(coordinator: coordinator)
+        scrollView = scroll
+        addSubview(scroll)
+        NativeTextViewWrapper.setFocusHandler(in: scroll) { [weak self] in
+            guard let self, active else { return }
+            file.markdownEditorOwner = self
+            onFocused()
         }
-        .background(Color(nsColor: palette.background))
-        .observeLocalization()
+        for publisher in [
+            file.$textRevision.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            file.$path.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+        ] {
+            publisher.sink { [weak self] in self?.scheduleUpdate() }.store(in: &subscriptions)
+        }
     }
 
-    /// 编辑器主题 / 明暗变化时重建底层视图，让引擎应用新的配色
-    /// （引擎只在 makeNSView 时读取 theme，运行时不会重刷）。
-    private var themeIdentity: String {
-        "\(themeName)-\(colorScheme == .dark ? "dark" : "light")"
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    var textView: NSTextView? {
+        scrollView.flatMap { NativeTextViewWrapper.textView(in: $0) }
+    }
+    func configure(focused: Bool, font: NSFont, onFocused: @escaping () -> Void) {
+        self.onFocused = onFocused
+        if engine?.fontName != font.fontName || engine?.fontSize != font.pointSize {
+            engine?.fontName = font.fontName
+            engine?.fontSize = font.pointSize
+            scheduleUpdate()
+        }
+        let newlyFocused = focused && !self.focused
+        self.focused = focused
+        if newlyFocused { scheduleFocus() }
+    }
+
+    func setVisible(_ visible: Bool) {
+        self.visible = visible
+        updateActivity()
+    }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); updateActivity() }
+    override func viewDidHide() { super.viewDidHide(); updateActivity() }
+    override func viewDidUnhide() { super.viewDidUnhide(); updateActivity() }
+    override func layout() {
+        super.layout()
+        scrollView?.frame = bounds
+        if needsInitialUpdate { scheduleUpdate() }
+    }
+    private func updateActivity() {
+        let next = visible && window != nil && !isHiddenOrHasHiddenAncestor
+        guard next != active else { return }
+        if next {
+            active = true
+            file.markdownEditorOwner = self
+            scheduleUpdate()
+            scheduleFocus()
+        } else {
+            if file.markdownEditorOwner === self {
+                if textView?.hasMarkedText() == true { textView?.unmarkText() }
+                if let scrollView, let coordinator {
+                    NativeTextViewWrapper.persistScrollOffset(scrollView, coordinator: coordinator)
+                }
+                file.markdownEditorOwner = nil
+            }
+            active = false
+        }
+    }
+    private func acceptEdit(_ text: String) {
+        guard active, file.markdownEditorOwner === self, text != file.text else { return }
+        file.text = text
+        file.refreshDirtyState()
+        file.noteTextChanged()
+    }
+    private func scheduleFocus() {
+        guard active, focused else { return }
+        Task { @MainActor [weak self] in
+            guard let self, active, focused, let textView,
+                  window?.firstResponder !== textView else { return }
+            window?.makeFirstResponder(textView)
+        }
+    }
+    private func scheduleUpdate() {
+        guard active, !scheduled else { return }
+        scheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            scheduled = false
+            guard active, let scrollView, !scrollView.bounds.isEmpty, let coordinator,
+                  var input = engine else { return }
+            if input.documentId != file.path {
+                input.documentId = file.path
+                input.configuration = configuration
+                engine = input
+            }
+            needsInitialUpdate = false
+            input.updateScrollView(scrollView, coordinator: coordinator)
+        }
     }
 
     private var configuration: MarkdownEditorConfiguration {
@@ -220,141 +304,4 @@ struct MarkdownWysiwygEditor: View {
         return theme
     }
 
-    private var textBinding: Binding<String> {
-        Binding(
-            get: { file.text },
-            set: { newValue in
-                guard newValue != file.text else { return }
-                file.text = newValue
-                file.refreshDirtyState()
-                file.noteTextChanged()
-            }
-        )
-    }
-}
-
-/// 引擎未对外暴露 text view（internal），这里用启发式做两件事：
-/// 1. 挂载 / 聚焦边沿时把焦点交给本 pane 的编辑器；
-/// 2. 点击进入编辑器时把 pane 标记为已聚焦（`FileTab` 之外的模型状态）。
-///
-/// 做法：读取同窗口内与本锚点帧最近的 `NativeTextView`（按类型名识别），
-/// 再观察 `NSText.didBeginEditingNotification` 做身份比对。
-private struct WysiwygFocusBridge: NSViewRepresentable {
-    var isFocused: Bool
-    var onFocused: () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSView {
-        let view = AnchorView()
-        let coordinator = context.coordinator
-        view.onMoveToWindow = { [weak view] in
-            coordinator.attach(anchor: view)
-        }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.onFocused = onFocused
-        context.coordinator.setFocused(isFocused)
-    }
-
-    @MainActor
-    final class Coordinator {
-        var onFocused: () -> Void = {}
-        private weak var anchor: NSView?
-        private weak var engineTextView: NSTextView?
-        private var isFocused = false
-        private var didFocus = false
-        private var observer: NSObjectProtocol?
-
-        func attach(anchor: NSView?) {
-            self.anchor = anchor
-            installObserverIfNeeded()
-            attemptFocus(retries: 12)
-        }
-
-        func setFocused(_ focused: Bool) {
-            let wasFocused = isFocused
-            isFocused = focused
-            if focused, !wasFocused { attemptFocus(retries: 12) }
-        }
-
-        /// 尝试把焦点交给本 pane 的编辑器；视图创建顺序不定，允许少量重试。
-        private func attemptFocus(retries: Int) {
-            guard isFocused, !didFocus else { return }
-            if engineTextView == nil { resolveEngineTextView() }
-            guard let textView = engineTextView, let window = textView.window else {
-                guard retries > 0 else { return }
-                DispatchQueue.main.async { [weak self] in
-                    self?.attemptFocus(retries: retries - 1)
-                }
-                return
-            }
-            didFocus = true
-            if window.firstResponder !== textView {
-                window.makeFirstResponder(textView)
-            }
-        }
-
-        private func installObserverIfNeeded() {
-            guard observer == nil else { return }
-            observer = NotificationCenter.default.addObserver(
-                forName: NSText.didBeginEditingNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] note in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    guard let textView = note.object as? NSTextView else { return }
-                    if self.engineTextView == nil { self.resolveEngineTextView() }
-                    if textView === self.engineTextView {
-                        self.didFocus = true
-                        self.onFocused()
-                    }
-                }
-            }
-        }
-
-        deinit {
-            if let observer {
-                NotificationCenter.default.removeObserver(observer)
-            }
-        }
-
-        /// 选择同窗口内离锚点帧中心最近的 `NativeTextView`（多分屏时区分本 pane）。
-        private func resolveEngineTextView() {
-            guard let anchor, let window = anchor.window, let content = window.contentView else {
-                return
-            }
-            let anchorRect = anchor.convert(anchor.bounds, to: nil)
-            var best: (view: NSTextView, distance: CGFloat)?
-            func walk(_ view: NSView) {
-                if String(describing: type(of: view)) == "NativeTextView",
-                   let textView = view as? NSTextView
-                {
-                    let rect = view.convert(view.bounds, to: nil)
-                    let dx = rect.midX - anchorRect.midX
-                    let dy = rect.midY - anchorRect.midY
-                    let distance = dx * dx + dy * dy
-                    if best == nil || distance < best!.distance {
-                        best = (textView, distance)
-                    }
-                }
-                for subview in view.subviews { walk(subview) }
-            }
-            walk(content)
-            engineTextView = best?.view
-        }
-    }
-
-    @MainActor
-    private final class AnchorView: NSView {
-        var onMoveToWindow: (() -> Void)?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if window != nil { onMoveToWindow?() }
-        }
-    }
 }

@@ -8,7 +8,7 @@
 import Foundation
 
 /// 全局搜寻引擎类，负责高效检索文件内容及文本替换
-public final class FilesFindEngine: @unchecked Sendable {
+public nonisolated final class FilesFindEngine: @unchecked Sendable {
     /// 共享单例引擎实例
     public static let shared = FilesFindEngine()
 
@@ -39,6 +39,7 @@ public final class FilesFindEngine: @unchecked Sendable {
                     onProgress: onProgress
                 )
             } catch {
+                try Task.checkCancellation()
                 // 如果 rg 搜寻异常，降级至 Swift 原生并发搜寻引擎
                 return try await searchWithSwiftFallback(
                     rootPath: rootPath,
@@ -105,171 +106,119 @@ public final class FilesFindEngine: @unchecked Sendable {
         options: SearchOptions,
         onProgress: (@Sendable (FileSearchResult) -> Void)?
     ) async throws -> [FileSearchResult] {
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                var args: [String] = ["--json"]
-
-                if options.isCaseSensitive {
-                    args.append("-s") // --case-sensitive
-                } else {
-                    args.append("-i") // --ignore-case
-                }
-
-                if options.isMatchWholeWord {
-                    args.append("-w") // --word-regexp
-                }
-
-                if !options.isUseRegex {
-                    args.append("-F") // --fixed-strings
-                }
-
-                // 包含文件通配符
-                if !options.includePattern.isEmpty {
-                    let patterns = options.includePattern.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-                    for pat in patterns where !pat.isEmpty {
-                        args.append(contentsOf: ["-g", pat])
+        let command = RipgrepCommand()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        let results = try Self.readRipgrep(rgPath: rgPath, rootPath: rootPath, options: options,
+                                                           command: command, onProgress: onProgress)
+                        continuation.resume(returning: results)
+                    } catch {
+                        continuation.resume(throwing: error)
                     }
-                }
-
-                // 排除文件通配符
-                if !options.excludePattern.isEmpty {
-                    let patterns = options.excludePattern.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-                    for pat in patterns where !pat.isEmpty {
-                        let glob = pat.hasPrefix("!") ? pat : "!\(pat)"
-                        args.append(contentsOf: ["-g", glob])
-                    }
-                }
-
-                // 搜索表达式与路径
-                args.append(options.query)
-                args.append(rootPath)
-
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: rgPath)
-                process.arguments = args
-
-                let pipe = Pipe()
-                let errPipe = Pipe()
-                let stdinPipe = Pipe()
-                process.standardOutput = pipe
-                process.standardError = errPipe
-                process.standardInput = stdinPipe
-
-                var fileResultsMap: [String: FileSearchResult] = [:]
-                let lock = NSLock()
-
-                let handle = pipe.fileHandleForReading
-                handle.readabilityHandler = { fileHandle in
-                    let data = fileHandle.availableData
-                    guard !data.isEmpty, let output = String(data: data, encoding: .utf8) else { return }
-                    let lines = output.components(separatedBy: .newlines)
-                    for line in lines where !line.isEmpty {
-                        guard let lineData = line.data(using: .utf8),
-                              let json = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
-                              let type = json["type"] as? String, type == "match",
-                              let matchData = json["data"] as? [String: Any] else {
-                            continue
-                        }
-
-                        if let pathDict = matchData["path"] as? [String: Any],
-                           let filePath = pathDict["text"] as? String,
-                           let lineNumber = matchData["line_number"] as? Int,
-                           let linesDict = matchData["lines"] as? [String: Any],
-                           let lineTextWithNewline = linesDict["text"] as? String,
-                           let submatches = matchData["submatches"] as? [[String: Any]] {
-
-                            let relPath = filePath.hasPrefix(rootPath) ? String(filePath.dropFirst(rootPath.count).trimmingCharacters(in: CharacterSet(charactersIn: "/"))) : filePath
-                            let fileName = URL(fileURLWithPath: filePath).lastPathComponent
-
-                            let rawUtf8 = Array(lineTextWithNewline.utf8)
-                            let lineUtf8Count = rawUtf8.count
-
-                            for sub in submatches {
-                                let startByte = sub["start"] as? Int ?? 0
-                                let endByte = sub["end"] as? Int ?? 0
-
-                                let safeStartByte = min(max(0, startByte), lineUtf8Count)
-                                let safeEndByte = min(max(safeStartByte, endByte), lineUtf8Count)
-
-                                let prefixData = Data(rawUtf8[0..<safeStartByte])
-                                let matchDataBytes = Data(rawUtf8[safeStartByte..<safeEndByte])
-                                let suffixData = Data(rawUtf8[safeEndByte..<lineUtf8Count])
-
-                                let rawPrefix = String(data: prefixData, encoding: .utf8) ?? ""
-                                let matchedStr = String(data: matchDataBytes, encoding: .utf8) ?? ""
-                                let rawSuffix = String(data: suffixData, encoding: .utf8) ?? ""
-
-                                let cleanSuffix = rawSuffix.trimmingCharacters(in: .newlines)
-                                let cleanLine = rawPrefix + matchedStr + cleanSuffix
-
-                                let charStart = rawPrefix.utf16.count
-                                let charLength = matchedStr.utf16.count
-
-                                let nsCleanLine = cleanLine as NSString
-                                let safeLocation = min(max(0, charStart), nsCleanLine.length)
-                                let safeLength = min(max(0, charLength), nsCleanLine.length - safeLocation)
-                                let matchRange = NSRange(location: safeLocation, length: safeLength)
-
-                                let item = MatchItem(
-                                    lineNumber: lineNumber,
-                                    column: safeLocation,
-                                    lineContent: cleanLine,
-                                    matchRange: matchRange,
-                                    previewPrefix: rawPrefix,
-                                    matchedText: matchedStr,
-                                    previewSuffix: cleanSuffix
-                                )
-
-                                lock.lock()
-                                if var existing = fileResultsMap[filePath] {
-                                    existing.matches.append(item)
-                                    fileResultsMap[filePath] = existing
-                                } else {
-                                    let newResult = FileSearchResult(
-                                        path: filePath,
-                                        fileName: fileName,
-                                        relativePath: relPath,
-                                        matches: [item]
-                                    )
-                                    fileResultsMap[filePath] = newResult
-                                    onProgress?(newResult)
-                                }
-                                lock.unlock()
-                            }
-                        }
-                    }
-                }
-
-                do {
-                    try process.run()
-                    try? stdinPipe.fileHandleForWriting.close()
-                    process.waitUntilExit()
-                    handle.readabilityHandler = nil
-
-                    try? pipe.fileHandleForReading.close()
-                    try? pipe.fileHandleForWriting.close()
-                    try? errPipe.fileHandleForReading.close()
-                    try? errPipe.fileHandleForWriting.close()
-                    try? stdinPipe.fileHandleForReading.close()
-                    
-                    lock.lock()
-                    let finalResults = Array(fileResultsMap.values)
-                    lock.unlock()
-                    continuation.resume(returning: finalResults)
-                } catch {
-                    try? stdinPipe.fileHandleForWriting.close()
-                    handle.readabilityHandler = nil
-
-                    try? pipe.fileHandleForReading.close()
-                    try? pipe.fileHandleForWriting.close()
-                    try? errPipe.fileHandleForReading.close()
-                    try? errPipe.fileHandleForWriting.close()
-                    try? stdinPipe.fileHandleForReading.close()
-
-                    continuation.resume(throwing: error)
                 }
             }
+        } onCancel: {
+            command.cancel()
         }
+    }
+
+    private static func readRipgrep(
+        rgPath: String, rootPath: String, options: SearchOptions, command: RipgrepCommand,
+        onProgress: (@Sendable (FileSearchResult) -> Void)?
+    ) throws -> [FileSearchResult] {
+        var args = ["--json", options.isCaseSensitive ? "-s" : "-i"]
+        if options.isMatchWholeWord { args.append("-w") }
+        if !options.isUseRegex { args.append("-F") }
+        for glob in options.includePattern.split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) where !glob.isEmpty {
+            args += ["-g", glob]
+        }
+        for glob in options.excludePattern.split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) where !glob.isEmpty {
+            args += ["-g", glob.hasPrefix("!") ? glob : "!" + glob]
+        }
+        args += ["-e", options.query, "--", rootPath]
+
+        let process = Process()
+        let pipe = Pipe()
+        // Process can close passed FileHandles. Keep this search's descriptors local.
+        let null = URL(fileURLWithPath: "/dev/null")
+        let input = try FileHandle(forReadingFrom: null)
+        defer { try? input.close() }
+        let diagnostics = try FileHandle(forWritingTo: null)
+        defer { try? diagnostics.close() }
+        process.executableURL = URL(fileURLWithPath: rgPath)
+        process.arguments = args
+        process.standardOutput = pipe
+        process.standardError = diagnostics
+        process.standardInput = input
+        let output = pipe.fileHandleForReading
+        defer {
+            try? output.close()
+            try? pipe.fileHandleForWriting.close()
+        }
+        try command.run(process)
+        defer {
+            if process.isRunning {
+                process.terminate()
+                process.waitUntilExit()
+            }
+        }
+
+        var pending = Data()
+        var files: [FileSearchResult] = []
+        var indexes: [String: Int] = [:]
+        // JSON messages can span multiple reads or contain split UTF-8 sequences.
+        while let chunk = try output.read(upToCount: 64 * 1024), !chunk.isEmpty {
+            pending.append(chunk)
+            var start = pending.startIndex
+            while let newline = pending[start...].firstIndex(of: 10) {
+                if let result = decodeMatchRecord(pending[start..<newline], rootPath: rootPath) {
+                    if let index = indexes[result.path] {
+                        files[index].matches.append(contentsOf: result.matches)
+                    } else {
+                        indexes[result.path] = files.count
+                        files.append(result)
+                        onProgress?(result)
+                    }
+                }
+                start = pending.index(after: newline)
+            }
+            if start > pending.startIndex { pending.removeSubrange(pending.startIndex..<start) }
+        }
+        process.waitUntilExit()
+        guard !command.isCancelled else { throw CancellationError() }
+        guard process.terminationStatus == 0 || process.terminationStatus == 1 else {
+            throw CocoaError(.executableRuntimeMismatch)
+        }
+        return files
+    }
+
+    private static func decodeMatchRecord(_ data: Data, rootPath: String) -> FileSearchResult? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["type"] as? String == "match",
+              let payload = json["data"] as? [String: Any],
+              let path = (payload["path"] as? [String: Any])?["text"] as? String,
+              let line = (payload["lines"] as? [String: Any])?["text"] as? String,
+              let number = payload["line_number"] as? Int,
+              let submatches = payload["submatches"] as? [[String: Any]] else { return nil }
+
+        let bytes = Array(line.utf8)
+        let matches: [MatchItem] = submatches.compactMap { match in
+            guard let start = match["start"] as? Int, let end = match["end"] as? Int,
+                  start >= 0, start <= end, end <= bytes.count else { return nil }
+            let prefix = String(decoding: bytes[..<start], as: UTF8.self)
+            let text = String(decoding: bytes[start..<end], as: UTF8.self)
+            let suffix = String(decoding: bytes[end...], as: UTF8.self).trimmingCharacters(in: .newlines)
+            let range = NSRange(location: prefix.utf16.count, length: text.utf16.count)
+            return MatchItem(lineNumber: number, column: range.location, lineContent: prefix + text + suffix,
+                             matchRange: range, previewPrefix: prefix, matchedText: text, previewSuffix: suffix)
+        }
+        guard !matches.isEmpty else { return nil }
+        let rel = path.hasPrefix(rootPath)
+            ? String(path.dropFirst(rootPath.count).trimmingCharacters(in: CharacterSet(charactersIn: "/"))) : path
+        return FileSearchResult(path: path, fileName: URL(fileURLWithPath: path).lastPathComponent,
+                                relativePath: rel, matches: matches)
     }
 
     // MARK: - Swift 多线程原生并发搜索 fallback
@@ -295,7 +244,7 @@ public final class FilesFindEngine: @unchecked Sendable {
                 pattern = "\\b\(pattern)\\b"
             }
             let regexOptions: NSRegularExpression.Options = options.isCaseSensitive ? [] : [.caseInsensitive]
-            regex = try? NSRegularExpression(pattern: pattern, options: regexOptions)
+            regex = try NSRegularExpression(pattern: pattern, options: regexOptions)
         } else {
             regex = nil
         }
@@ -311,6 +260,7 @@ public final class FilesFindEngine: @unchecked Sendable {
 
         var filesToSearch: [URL] = []
         while let fileURL = enumerator.nextObject() as? URL {
+            try Task.checkCancellation()
             let pathComponents = fileURL.pathComponents
             if pathComponents.contains(where: { defaultExcludes.contains($0) }) {
                 continue
@@ -333,7 +283,7 @@ public final class FilesFindEngine: @unchecked Sendable {
 
         return await withTaskGroup(of: FileSearchResult?.self) { group in
             for fileURL in totalFiles {
-                group.addTask {
+                group.addTaskUnlessCancelled {
                     return self.scanSingleFile(fileURL: fileURL, rootPath: rootPath, options: searchOptions, regex: regex)
                 }
             }
@@ -365,7 +315,7 @@ public final class FilesFindEngine: @unchecked Sendable {
         let relPath = filePath.hasPrefix(rootPath) ? String(filePath.dropFirst(rootPath.count).trimmingCharacters(in: CharacterSet(charactersIn: "/"))) : filePath
 
         var matches: [MatchItem] = []
-        let lines = content.components(separatedBy: .newlines)
+        let lines = content.components(separatedBy: "\n").map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
 
         for (index, line) in lines.enumerated() {
             let lineNumber = index + 1
@@ -407,14 +357,12 @@ public final class FilesFindEngine: @unchecked Sendable {
                         let leftBound = foundRange.location
                         let rightBound = foundRange.location + foundRange.length
                         if leftBound > 0 {
-                            let leftChar = nsLine.character(at: leftBound - 1)
-                            if CharacterSet.alphanumerics.contains(UnicodeScalar(leftChar)!) {
+                            if isWordCharacter(in: nsLine, at: leftBound - 1) {
                                 isMatch = false
                             }
                         }
                         if rightBound < nsLine.length {
-                            let rightChar = nsLine.character(at: rightBound)
-                            if CharacterSet.alphanumerics.contains(UnicodeScalar(rightChar)!) {
+                            if isWordCharacter(in: nsLine, at: rightBound) {
                                 isMatch = false
                             }
                         }
@@ -422,8 +370,8 @@ public final class FilesFindEngine: @unchecked Sendable {
 
                     if isMatch {
                         let matchedStr = nsLine.substring(with: foundRange)
-                        let prefix = String(line.prefix(foundRange.location))
-                        let suffix = String(line.dropFirst(foundRange.location + foundRange.length))
+                        let prefix = nsLine.substring(to: foundRange.location)
+                        let suffix = nsLine.substring(from: NSMaxRange(foundRange))
 
                         matches.append(MatchItem(
                             lineNumber: lineNumber,
@@ -451,6 +399,11 @@ public final class FilesFindEngine: @unchecked Sendable {
         )
     }
 
+    private func isWordCharacter(in line: NSString, at offset: Int) -> Bool {
+        let range = line.rangeOfComposedCharacterSequence(at: offset)
+        return line.substring(with: range).unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) || $0 == "_" }
+    }
+
     // MARK: - 文本替换逻辑
 
     /// 替换指定文件中的单条匹配项
@@ -459,49 +412,80 @@ public final class FilesFindEngine: @unchecked Sendable {
     ///   - match: 要替换的匹配项
     ///   - replacementText: 替换目标文本
     public func replace(match: MatchItem, in filePath: String, with replacementText: String) throws {
-        let fileURL = URL(fileURLWithPath: filePath)
-        let content = try String(contentsOf: fileURL, encoding: .utf8)
-        var lines = content.components(separatedBy: .newlines)
+        try apply([match], to: filePath, replacement: replacementText)
+    }
 
-        let lineIdx = match.lineNumber - 1
-        guard lineIdx >= 0 && lineIdx < lines.count else { return }
+    /// Replaces the recorded matches in one file only after validating the original text.
+    public func replaceAll(in result: FileSearchResult, with replacementText: String) throws {
+        try apply(result.matches, to: result.path, replacement: replacementText)
+    }
 
-        let targetLine = lines[lineIdx]
-        let nsLine = targetLine as NSString
+    private func apply(_ matches: [MatchItem], to path: String, replacement: String) throws {
+        guard !matches.isEmpty else { return }
+        let url = URL(fileURLWithPath: path)
+        let original = try String(contentsOf: url, encoding: .utf8) as NSString
+        let grouped = Dictionary(grouping: matches, by: \.lineNumber)
+        let lastLine = grouped.keys.max() ?? 0
+        var edits: [NSRange] = []
+        var offset = 0
+        var number = 1
+        while offset < original.length && number <= lastLine {
+            var end = 0
+            var contentsEnd = 0
+            original.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: offset, length: 0))
+            if let matches = grouped[number] {
+                let line = original.substring(with: NSRange(location: offset, length: contentsEnd - offset))
+                for match in matches {
+                    let range = match.matchRange
+                    guard line.utf16.elementsEqual(match.lineContent.utf16),
+                          range.location >= 0, range.length >= 0,
+                          range.location <= contentsEnd - offset,
+                          range.length <= contentsEnd - offset - range.location else {
+                        throw ChangedFileError()
+                    }
+                    edits.append(NSRange(location: offset + range.location, length: range.length))
+                }
+            }
+            offset = end
+            number += 1
+        }
+        guard edits.count == matches.count else { throw ChangedFileError() }
+        let updated = NSMutableString(string: original as String)
+        var nextOffset = original.length
+        for range in edits.sorted(by: { $0.location > $1.location }) {
+            guard NSMaxRange(range) <= nextOffset else { throw ChangedFileError() }
+            updated.replaceCharacters(in: range, with: replacement)
+            nextOffset = range.location
+        }
+        try (updated as String).write(to: url, atomically: true, encoding: .utf8)
+    }
 
-        if match.matchRange.location + match.matchRange.length <= nsLine.length {
-            let updatedLine = nsLine.replacingCharacters(in: match.matchRange, with: replacementText)
-            lines[lineIdx] = updatedLine
-            let newContent = lines.joined(separator: "\n")
-            try newContent.write(to: fileURL, atomically: true, encoding: .utf8)
+}
+
+private nonisolated struct ChangedFileError: LocalizedError {
+    var errorDescription: String? { L10n.t("The file changed after the search. Search again before replacing.") }
+}
+
+/// Serializes process start with cancellation from the search task.
+private nonisolated final class RipgrepCommand: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+
+    var isCancelled: Bool { lock.withLock { cancelled } }
+
+    func run(_ process: Process) throws {
+        try lock.withLock {
+            guard !cancelled else { throw CancellationError() }
+            try process.run()
+            self.process = process
         }
     }
 
-    /// 替换单个文件中的所有匹配项
-    /// - Parameters:
-    ///   - result: 文件匹配结果集
-    ///   - replacementText: 替换目标文本
-    public func replaceAll(in result: FileSearchResult, with replacementText: String) throws {
-        let fileURL = URL(fileURLWithPath: result.path)
-        let content = try String(contentsOf: fileURL, encoding: .utf8)
-        var lines = content.components(separatedBy: .newlines)
-
-        // 按行号降序排列进行替换，避免行变动影响偏移量
-        let groupedByLine = Dictionary(grouping: result.matches, by: { $0.lineNumber })
-        for (lineNum, matchesInLine) in groupedByLine {
-            let lineIdx = lineNum - 1
-            guard lineIdx >= 0 && lineIdx < lines.count else { continue }
-            var lineStr = lines[lineIdx] as NSString
-            let sortedMatches = matchesInLine.sorted(by: { $0.column > $1.column })
-            for match in sortedMatches {
-                if match.matchRange.location + match.matchRange.length <= lineStr.length {
-                    lineStr = lineStr.replacingCharacters(in: match.matchRange, with: replacementText) as NSString
-                }
-            }
-            lines[lineIdx] = lineStr as String
+    func cancel() {
+        lock.withLock {
+            cancelled = true
+            if let process, process.isRunning { process.terminate() }
         }
-
-        let newContent = lines.joined(separator: "\n")
-        try newContent.write(to: fileURL, atomically: true, encoding: .utf8)
     }
 }

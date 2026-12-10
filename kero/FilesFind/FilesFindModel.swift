@@ -33,6 +33,7 @@ public final class FilesFindModel: ObservableObject {
     private var currentTask: Task<Void, Never>?
     /// 当前项目路径
     private var currentRootPath: String = ""
+    private var requestID = UUID()
 
     public init() {}
 
@@ -54,10 +55,13 @@ public final class FilesFindModel: ObservableObject {
     /// 执行异步搜索
     /// - Parameter rootPath: 项目根目录绝对路径
     public func performSearch(rootPath: String) {
+        requestID = UUID()
+        let request = requestID
         currentRootPath = rootPath
         currentTask?.cancel()
+        currentTask = nil
 
-        guard !options.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard !rootPath.isEmpty, !options.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             results = []
             isSearching = false
             statusMessage = ""
@@ -65,22 +69,21 @@ public final class FilesFindModel: ObservableObject {
         }
 
         isSearching = true
-        statusMessage = "Searching…"
+        statusMessage = L10n.t("Searching…")
         results = []
 
         let startTime = Date()
+        let localOptions = options
 
-        currentTask = Task {
+        currentTask = Task { [weak self] in
             do {
                 let searchEngine = FilesFindEngine.shared
-                let localOptions = options
-
                 let searchResults = try await searchEngine.search(
                     rootPath: rootPath,
                     options: localOptions,
                     onProgress: { [weak self] newResult in
                         Task { @MainActor [weak self] in
-                            guard let self = self else { return }
+                            guard let self, requestID == request, isSearching else { return }
                             if let index = self.results.firstIndex(where: { $0.path == newResult.path }) {
                                 self.results[index] = newResult
                             } else {
@@ -90,34 +93,36 @@ public final class FilesFindModel: ObservableObject {
                     }
                 )
 
-                guard !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, requestID == request else { return }
 
                 self.results = searchResults
                 self.isSearching = false
+                self.currentTask = nil
                 let elapsed = Date().timeIntervalSince(startTime)
                 self.searchDuration = elapsed
 
                 if searchResults.isEmpty {
-                    self.statusMessage = "No results found."
+                    self.statusMessage = L10n.t("No results found.")
                 } else {
-                    let fileStr = self.totalFileCount == 1 ? "file" : "files"
-                    let matchStr = self.totalMatchCount == 1 ? "result" : "results"
-                    self.statusMessage = "\(self.totalMatchCount) \(matchStr) in \(self.totalFileCount) \(fileStr) (\(String(format: "%.2f", elapsed))s)"
+                    self.statusMessage = L10n.format("%lld matches in %lld files (%.2f s)",
+                                                     Int64(totalMatchCount), Int64(totalFileCount), elapsed)
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, requestID == request else { return }
                 self.isSearching = false
-                self.statusMessage = "Search error: \(error.localizedDescription)"
+                self.currentTask = nil
+                self.statusMessage = L10n.format("Search error: %@", error.localizedDescription)
             }
         }
     }
 
     /// 取消当前搜索任务
     public func cancelSearch() {
+        requestID = UUID()
         currentTask?.cancel()
         currentTask = nil
         isSearching = false
-        statusMessage = "Search cancelled."
+        statusMessage = L10n.t("Search cancelled.")
     }
 
     /// 清空搜寻输入与结果
@@ -132,8 +137,17 @@ public final class FilesFindModel: ObservableObject {
     /// 展开或折叠所有文件匹配节点
     /// - Parameter expand: true 为全部展开，false 为全部收起
     public func toggleExpandAll(_ expand: Bool) {
-        for i in 0..<results.count {
-            results[i].isExpanded = expand
+        results = results.map {
+            var result = $0
+            result.isExpanded = expand
+            return result
+        }
+    }
+
+    /// Restores the current search or refreshes it for a different project root.
+    func attach(to rootPath: String) {
+        if rootPath != currentRootPath || (!isSearching && results.isEmpty && !options.query.isEmpty) {
+            performSearch(rootPath: rootPath)
         }
     }
 
@@ -162,6 +176,7 @@ public final class FilesFindModel: ObservableObject {
     ///   - result: 目标文件搜索结果
     ///   - match: 匹配项
     public func replaceMatch(in result: FileSearchResult, match: MatchItem) {
+        guard !isSearching, results.first(where: { $0.path == result.path })?.matches.contains(match) == true else { return }
         do {
             try FilesFindEngine.shared.replace(match: match, in: result.path, with: options.replaceText)
             dismissMatch(in: result, match: match)
@@ -170,13 +185,14 @@ public final class FilesFindModel: ObservableObject {
                 performSearch(rootPath: currentRootPath)
             }
         } catch {
-            statusMessage = "Replace failed: \(error.localizedDescription)"
+            statusMessage = L10n.format("Replace failed: %@", error.localizedDescription)
         }
     }
 
     /// 替换指定文件中的所有匹配项
     /// - Parameter result: 目标文件搜索结果
     public func replaceAllInFile(_ result: FileSearchResult) {
+        guard !isSearching, let current = results.first(where: { $0.path == result.path }), current.matches == result.matches else { return }
         do {
             try FilesFindEngine.shared.replaceAll(in: result, with: options.replaceText)
             results.removeAll(where: { $0.path == result.path })
@@ -184,16 +200,26 @@ public final class FilesFindModel: ObservableObject {
                 performSearch(rootPath: currentRootPath)
             }
         } catch {
-            statusMessage = "Replace all failed: \(error.localizedDescription)"
+            statusMessage = L10n.format("Replace all failed: %@", error.localizedDescription)
         }
     }
 
     /// 替换项目中的所有匹配项
     public func replaceAllInProject() {
-        guard !results.isEmpty else { return }
-        let currentResults = results
-        for res in currentResults {
-            try? FilesFindEngine.shared.replaceAll(in: res, with: options.replaceText)
+        guard !isSearching, !results.isEmpty else { return }
+        var failures: [FileSearchResult] = []
+        var firstError: Error?
+        for result in results {
+            do { try FilesFindEngine.shared.replaceAll(in: result, with: options.replaceText) }
+            catch {
+                failures.append(result)
+                if firstError == nil { firstError = error }
+            }
+        }
+        if let firstError {
+            results = failures
+            statusMessage = L10n.format("Replace all failed: %@", firstError.localizedDescription)
+            return
         }
         if !currentRootPath.isEmpty {
             performSearch(rootPath: currentRootPath)

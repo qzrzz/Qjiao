@@ -8,7 +8,6 @@
 //
 
 import AppKit
-import SwiftUI
 
 // MARK: - Catalog
 
@@ -228,43 +227,5 @@ final class MaterialFileIconCatalog {
         let fileName = manifest.iconFiles[iconName] ?? "\(iconName).svg"
         let url = iconsDirectory.appendingPathComponent(fileName)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
-    }
-}
-
-// MARK: - SwiftUI
-
-/// 按文件名/目录状态显示 Material 文件图标；找不到资源时回退 SF Symbol。
-struct MaterialFileIconView: View {
-    let fileName: String
-    let isDirectory: Bool
-    var isExpanded: Bool = false
-    var isRoot: Bool = false
-    var size: CGFloat = 16
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let prefersLight = colorScheme == .light
-        if let image = MaterialFileIconCatalog.shared.image(
-            fileName: fileName,
-            isDirectory: isDirectory,
-            isExpanded: isExpanded,
-            isRoot: isRoot,
-            prefersLight: prefersLight,
-            pointSize: size
-        ) {
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
-                .frame(width: size, height: size)
-                .accessibilityHidden(true)
-        } else {
-            Image(systemName: isDirectory ? "folder.fill" : "doc.text")
-                .font(.system(size: size * 0.85))
-                .foregroundStyle(isDirectory ? Color(nsColor: Theme.cursor).opacity(0.8) : Color.secondary)
-                .frame(width: size, height: size)
-                .accessibilityHidden(true)
-        }
     }
 }

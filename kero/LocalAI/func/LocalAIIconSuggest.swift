@@ -110,6 +110,7 @@ enum LocalAIIconSuggest {
     @MainActor
     static func apply(to project: Project) async throws -> LocalAIIconSuggestion {
         let suggestion = try await suggest(for: project)
+        try Task.checkCancellation()
         if case .file = project.icon {
             ProjectIconFileStore.removeManagedIcons(for: project.id)
         }

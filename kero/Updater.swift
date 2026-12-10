@@ -5,7 +5,7 @@
 
 import Combine
 import Sparkle
-import SwiftUI
+import Foundation
 
 /// App-wide Sparkle updater. A single instance owns the update lifecycle; the
 /// "Check for Updates…" menu item and the Settings toggle both drive it.
@@ -68,17 +68,5 @@ final class Updater: ObservableObject {
     /// Runs Sparkle's user-facing update check (progress window and prompts).
     func checkForUpdates() {
         controller.checkForUpdates(nil)
-    }
-}
-
-/// The "Check for Updates…" application-menu command.
-struct CheckForUpdatesView: View {
-    @ObservedObject var updater: Updater
-
-    var body: some View {
-        Button(L10n.t("Check for Updates…")) {
-            updater.checkForUpdates()
-        }
-        .disabled(!updater.canCheckForUpdates)
     }
 }

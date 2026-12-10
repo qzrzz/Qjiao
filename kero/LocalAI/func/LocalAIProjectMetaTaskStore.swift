@@ -7,7 +7,6 @@
 
 import Combine
 import Foundation
-import SwiftUI
 
 /// 单个项目的 AI 元数据任务状态。
 struct LocalAIProjectMetaTaskState: Equatable, Sendable {

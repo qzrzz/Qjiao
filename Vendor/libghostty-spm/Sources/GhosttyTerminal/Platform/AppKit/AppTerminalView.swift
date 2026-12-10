@@ -18,7 +18,7 @@
         var pointerSelectionStartPoint: CGPoint?
         var lastPointerSelectionRect: CGRect?
         var pendingSelectionMenuPoint: CGPoint?
-        var onFocusChange: ((Bool) -> Void)?
+        public var onFocusChange: ((Bool) -> Void)?
         var rendererTargetsCompacted = false
         /// 递增即作废尚未执行的延迟压缩（终端在压缩前又回到前台）。
         var rendererCompactionGeneration = 0

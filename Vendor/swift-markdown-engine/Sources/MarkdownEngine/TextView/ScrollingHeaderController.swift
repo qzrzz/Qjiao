@@ -11,7 +11,6 @@
 //
 
 import AppKit
-import SwiftUI
 
 @MainActor
 final class ScrollingHeaderController {
@@ -19,7 +18,7 @@ final class ScrollingHeaderController {
     /// lower content while the top stays put.
     private(set) var clipView: NSView?
     /// Hosts the embedder's full header content, top-pinned inside the clip.
-    private(set) var hostingView: NSHostingView<AnyView>?
+    private(set) var hostingView: NSView?
 
     /// Active when expanded: `clip.height == host.height`, so the reserved band
     /// always equals the content's (async-resolved) intrinsic height — self-correcting.
@@ -87,20 +86,14 @@ final class ScrollingHeaderController {
     /// (every call — the embedder's view may capture changing values) and apply
     /// the collapse/expand state.
     func reconcile(
-        header: AnyView,
+        header: NSView,
         collapsedHeight: CGFloat,
         expanded: Bool,
         container: NativeTextViewContainer
     ) {
-        if clipView == nil {
+        if hostingView !== header {
+            remove(from: container)
             build(header: header, collapsedHeight: collapsedHeight, expanded: expanded, container: container)
-        } else if let hostingView {
-            // Refresh on every reconcile (every updateNSView, including keystrokes):
-            // the embedder's view may capture changing values, and SwiftUI's diff of
-            // an unchanged hierarchy is cheap — the same cost the header would pay
-            // rendered anywhere else in the embedder's tree. @State inside the
-            // header survives (same root structure diffs in place).
-            hostingView.rootView = header
         }
         adoptSwitchedContentHeight(container: container)
         applyExpansion(collapsedHeight: collapsedHeight, expanded: expanded, container: container)
@@ -178,7 +171,7 @@ final class ScrollingHeaderController {
     // MARK: - Internals
 
     private func build(
-        header: AnyView,
+        header: NSView,
         collapsedHeight: CGFloat,
         expanded: Bool,
         container: NativeTextViewContainer
@@ -197,14 +190,7 @@ final class ScrollingHeaderController {
             textView.clipsToBounds = true
         }
 
-        let host = NSHostingView(rootView: header)
-        if #available(macOS 13.0, *) { host.sizingOptions = [.intrinsicContentSize] }
-        // Ignore the window safe area (the toolbar/navbar region). Otherwise, as the
-        // host scrolls relative to that safe area, SwiftUI adds/removes a TOP inset to
-        // "flow under the navbar" — which shifts the content down inside the host,
-        // pushes the collapsed band's content below the clip mask, and makes the
-        // measured intrinsic height oscillate with the scroll position.
-        if #available(macOS 13.3, *) { host.safeAreaRegions = [] }
+        let host = header
 
         let clip = NSView()
         // Layer-back the clip so `clipsToBounds` reliably masks the layer-backed

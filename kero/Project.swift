@@ -513,12 +513,6 @@ final class Project: nonisolated ObservableObject, nonisolated Identifiable {
         selectedTab?.focusedContent
     }
 
-    /// Every diff shown anywhere, paired with the id of its containing tab so
-    /// the content view can tell which one is currently on screen.
-    var diffPlacements: [(diff: DiffTab, tabID: UUID)] {
-        tabs.flatMap { tab in tab.diffs.map { (diff: $0, tabID: tab.id) } }
-    }
-
     var hasFiles: Bool {
         tabs.contains { $0.allContents.contains { $0.isFile } }
     }

@@ -5,13 +5,9 @@
 //  Created by Lakr233 on 2026/3/17.
 //
 
-import SwiftUI
+import Combine
 
 public extension TerminalViewState {
-    func adopt(colorScheme: ColorScheme) {
-        adopt(terminalColorScheme: TerminalColorScheme(colorScheme))
-    }
-
     func adopt(terminalColorScheme colorScheme: TerminalColorScheme) {
         guard colorScheme != controller.effectiveColorScheme else { return }
         controller.setColorScheme(colorScheme) {

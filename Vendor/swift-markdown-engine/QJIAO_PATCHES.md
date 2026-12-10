@@ -1,6 +1,6 @@
 # Why Qjiao vendors swift-markdown-engine
 
-This directory is a **copy of upstream [swift-markdown-engine](https://github.com/nodes-app/swift-markdown-engine) tag `0.14.0`**, with one local feature patch. It is wired into the app as a local Swift package (`XCLocalSwiftPackageReference "Vendor/swift-markdown-engine"` in `Qjiao.xcodeproj`), not as a remote SPM dependency. Only `Sources/`, `Tests/` and the package's own docs are vendored; upstream `Demo/` and `media/` are omitted.
+This directory is a **copy of upstream [swift-markdown-engine](https://github.com/nodes-app/swift-markdown-engine) tag `0.14.0`**, with local feature and AppKit integration patches. It is wired into the app as a local Swift package (`XCLocalSwiftPackageReference "Vendor/swift-markdown-engine"` in `Qjiao.xcodeproj`), not as a remote SPM dependency. Only `Sources/`, `Tests/` and the package's own docs are vendored; upstream `Demo/` and `media/` are omitted.
 
 We vendor it for one reason: **to add a feature that upstream has no seam for.** The engine hides Markdown syntax by shrinking markers to a near-zero font (plus a compensating negative kern) whenever the caret is not inside the node, and there is no configuration flag to disable that. SPM has no patch/overlay mechanism for a remote package, so shipping the change means checking the source into the repo and pointing the project at the local copy. Once the feature lands upstream (or upstream grows a "show markers" option), we can delete this directory and go back to a pinned remote dependency.
 
@@ -38,3 +38,8 @@ A leading `---` … `---` front-matter block used to fall apart: the closing `--
 - **`Styling/MarkdownASTStyler.swift`** — `codeBlockParts` now derives the fence character from the block's first non-space char instead of hard-coding backticks, so `---` fences split like ```` ``` ````. A dash fence yields language `json` when the body opens with `{`/`[`, else `yaml`, which routes through the existing `SyntaxHighlighter` for per-token colors on top of the code-block font/background.
 
 `Tests/MarkdownEngineTests/FrontMatterTests.swift` covers recognition, the blank-line guard, the window guard, and the lone-`---` case.
+
+
+## Native AppKit embedding
+
+The editor input now creates and updates its AppKit scroll view directly. Document text and optional editor values use closure-backed bindings. The caller owns the coordinator, can obtain its text view, and persists the scroll offset on detach. Scroll and resize observers release with the coordinator. Native edits publish their document text synchronously so detaching a pane cannot lose the last edit. Optional header content and code block controls use AppKit views.

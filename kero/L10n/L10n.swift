@@ -9,7 +9,6 @@
 
 import Combine
 import Foundation
-import SwiftUI
 
 /// Supported UI languages. Default is System (`system`).
 enum AppLanguage: String, CaseIterable, Identifiable {
@@ -122,36 +121,6 @@ final class L10n: ObservableObject {
     /// Instance helper for views that already hold `@ObservedObject var l10n`.
     func t(_ key: String) -> String {
         Self.t(key)
-    }
-}
-
-// MARK: - SwiftUI helpers
-
-extension View {
-    /// Observe language changes so localized strings in this view refresh.
-    func observeLocalization() -> some View {
-        modifier(L10nObserveModifier())
-    }
-}
-
-private struct L10nObserveModifier: ViewModifier {
-    @ObservedObject private var l10n = L10n.shared
-
-    func body(content: Content) -> some View {
-        // Reading `language` creates a dependency so the view tree re-renders.
-        content.environment(\.l10nLanguage, l10n.language)
-    }
-}
-
-private struct L10nLanguageKey: EnvironmentKey {
-    static let defaultValue: AppLanguage = .system
-}
-
-extension EnvironmentValues {
-    /// Current UI language; set by `observeLocalization()`.
-    var l10nLanguage: AppLanguage {
-        get { self[L10nLanguageKey.self] }
-        set { self[L10nLanguageKey.self] = newValue }
     }
 }
 

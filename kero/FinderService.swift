@@ -9,8 +9,26 @@ import AppKit
 /// AppKit 会将匹配的服务请求转发到此对象。
 @MainActor
 final class QjiaoApplicationDelegate: NSObject, NSApplicationDelegate {
+    private let windows = QjiaoWindowCoordinator()
+    private lazy var menus = QjiaoMenuController(windows: windows)
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
+        menus.install()
+        windows.openMainWindow()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows, !windows.hasMainWindows {
+            windows.openMainWindow()
+            return false
+        }
+        return true
+    }
+
+    static func openSettings() {
+        (NSApp.delegate as? QjiaoApplicationDelegate)?.windows.openSettings()
     }
 
     /// 打开 Finder 拖投到服务剪贴板上的每一个文件夹，在 Qjiao 中作为项目打开。

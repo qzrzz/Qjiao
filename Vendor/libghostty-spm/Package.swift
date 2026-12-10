@@ -11,12 +11,11 @@ let package = Package(
     products: [
         .library(name: "GhosttyKit", targets: ["GhosttyKit"]),
         .library(name: "GhosttyTerminal", targets: ["GhosttyTerminal"]),
+        .library(name: "GhosttyTerminalSwiftUI", targets: ["GhosttyTerminalSwiftUI"]),
         .library(name: "ShellCraftKit", targets: ["ShellCraftKit"]),
         .library(name: "GhosttyTheme", targets: ["GhosttyTheme"]),
     ],
-    dependencies: [
-        .package(url: "https://github.com/Lakr233/MSDisplayLink.git", from: "2.1.0"),
-    ],
+    dependencies: [],
     targets: [
         .target(
             name: "GhosttyKit",
@@ -29,8 +28,13 @@ let package = Package(
         ),
         .target(
             name: "GhosttyTerminal",
-            dependencies: ["GhosttyKit", "MSDisplayLink"],
+            dependencies: ["GhosttyKit"],
             path: "Sources/GhosttyTerminal"
+        ),
+        .target(
+            name: "GhosttyTerminalSwiftUI",
+            dependencies: ["GhosttyTerminal"],
+            path: "Sources/GhosttyTerminalSwiftUI"
         ),
         .target(
             name: "ShellCraftKit",

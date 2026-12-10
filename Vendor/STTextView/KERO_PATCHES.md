@@ -1,10 +1,10 @@
 # Why kero vendors STTextView
 
-This directory is a **verbatim copy of upstream [STTextView](https://github.com/krzyzanowskim/STTextView) tag `2.3.11`**, with exactly **three** local source patches. It is wired into the app as a local Swift package (`XCLocalSwiftPackageReference "Vendor/STTextView"` in `kero.xcodeproj`), not as a remote SPM dependency.
+This directory is a **verbatim copy of upstream [STTextView](https://github.com/krzyzanowskim/STTextView) tag `2.3.11`**, with **three** local source patches and a package-product split. It is wired into the app as a local Swift package (`XCLocalSwiftPackageReference "Vendor/STTextView"` in `kero.xcodeproj`), not as a remote SPM dependency.
 
 We vendor it for one reason: **to carry source-level fixes that aren't in any upstream release.** SPM has no patch/overlay mechanism for a remote package — the only way to ship changes to a dependency's own source is to check that source into the repo and point the project at the local copy. Once the patches below land upstream, we can delete this directory and go back to a pinned remote dependency (see [Exit path](#exit-path)).
 
-`Package.swift` is byte-identical to upstream 2.3.11; the fixes below are the source delta.
+`Package.swift` also separates the optional SwiftUI wrapper into its own `STTextViewSwiftUI` library product. The `STTextView` product now contains only the native editor targets; Qjiao and the Neon plugin use that product and no longer build or link the wrapper. The wrapper source remains available through the explicit product. This is a local packaging change, not an upstream feature import.
 
 ## The patches
 
@@ -89,3 +89,7 @@ Don't re-add these to the package — they live on the app side, in [`kero/Sourc
 ## Exit path
 
 These three fixes are the only things keeping this vendored. Upstream them, and once all ship in a release, delete `Vendor/STTextView`, remove the `XCLocalSwiftPackageReference` from `kero.xcodeproj`, and add STTextView back as a normal remote package dependency pinned to that release. (The empty-range guard could alternatively move upstream into the Neon plugin's `applyStyle`; either home retires the patch.)
+
+### Unused SwiftUI import in AppKit completion controller
+
+**`Sources/STTextViewAppKit/STCompletion/STCompletionViewController.swift`** — removed unused `import SwiftUI` so the `STTextView` library target stays pure AppKit without importing or linking `SwiftUI`.

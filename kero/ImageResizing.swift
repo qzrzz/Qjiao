@@ -7,7 +7,6 @@
 //
 
 import AppKit
-import SwiftUI
 
 extension NSImage {
     /// 使用 Quartz 2D 最高品质插值算法（.high / Bicubic / Lanczos）将图像重绘为指定点尺寸的高清像素图层。

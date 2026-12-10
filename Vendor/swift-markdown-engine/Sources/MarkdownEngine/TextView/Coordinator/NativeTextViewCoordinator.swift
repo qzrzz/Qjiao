@@ -8,7 +8,6 @@
 // Keeps the editor in sync while you type, updating formatting, selections,
 // links, and other editing behavior in one place.
 import AppKit
-import SwiftUI
 
 /// `NSTextViewDelegate` that bridges ``NativeTextViewWrapper`` and the
 /// underlying `NSTextView`.
@@ -44,8 +43,8 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     /// switch-back a mismatch means the file was rewritten while backgrounded, so
     /// the now-stale undo stack is dropped. Pruned alongside `undoManagers`.
     var undoContentSnapshots: [String: String] = [:]
-    @Binding var text: String
-    @Binding var isWikiLinkActive: Bool
+    @MarkdownEditorBinding var text: String
+    @MarkdownEditorBinding var isWikiLinkActive: Bool
     var fontName: String
     var fontSize: CGFloat
     var configuration: MarkdownEditorConfiguration = .default {
@@ -68,6 +67,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     /// returns the current value, regardless of when state changed.
     var lastImageFingerprint: AnyHashable?
     var lastWikiFingerprint: AnyHashable?
+    var viewportObservers: [NSObjectProtocol] = []
     private var busObservers: [NSObjectProtocol] = []
     private var registeredAppearanceObserverName: Notification.Name?
     weak var textView: NSTextView?
@@ -292,10 +292,10 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     // Inline selection geometry, image-embed activation, and inline-token
     // detection live in `NativeTextViewCoordinator+InlineSelection.swift`.
 
-    init(text: Binding<String>,
+    init(text: MarkdownEditorBinding<String>,
          fontName: String,
          fontSize: CGFloat,
-         isWikiLinkActive: Binding<Bool>,
+         isWikiLinkActive: MarkdownEditorBinding<Bool>,
          onLinkClick: ((String) -> Void)?,
          onInlineSelectionChange: ((InlineSelectionState?) -> Void)?) {
         _text = text
@@ -334,6 +334,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     /// configurations at runtime doesn't double-fire handlers.
     private func subscribeToBusNotifications(replacing previous: MarkdownEditorBus) {
         busObservers.forEach(NotificationCenter.default.removeObserver(_:))
+        viewportObservers.forEach(NotificationCenter.default.removeObserver(_:))
         busObservers.removeAll(keepingCapacity: true)
 
         let bus = configuration.services.bus
@@ -472,6 +473,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     deinit {
         NotificationCenter.default.removeObserver(self)
         busObservers.forEach(NotificationCenter.default.removeObserver(_:))
+        viewportObservers.forEach(NotificationCenter.default.removeObserver(_:))
     }
 }
 

@@ -33,7 +33,7 @@ public struct TerminalSurfaceOptions: Sendable {
         self.context = context
     }
 
-    func isEquivalent(to other: TerminalSurfaceOptions) -> Bool {
+    public func isEquivalent(to other: TerminalSurfaceOptions) -> Bool {
         fontSize == other.fontSize
             && workingDirectory == other.workingDirectory
             && envVars == other.envVars

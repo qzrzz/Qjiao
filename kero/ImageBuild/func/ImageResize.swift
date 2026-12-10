@@ -144,7 +144,7 @@ enum ImageResize {
     // MARK: - Helpers
 
     /// 从 NSImage 取出 CGImage（优先表示层，再 proposed rect）。
-    static func cgImage(from image: NSImage) -> CGImage? {
+    nonisolated static func cgImage(from image: NSImage) -> CGImage? {
         if let rep = image.representations.first(where: { $0 is NSBitmapImageRep }) as? NSBitmapImageRep,
            let cg = rep.cgImage {
             return cg

@@ -8,7 +8,11 @@ let package = Package(
     products: [
         .library(
             name: "STTextView",
-            targets: ["STTextView", "STTextViewSwiftUI"]
+            targets: ["STTextView"]
+        ),
+        .library(
+            name: "STTextViewSwiftUI",
+            targets: ["STTextViewSwiftUI"]
         )
     ],
     dependencies: [

@@ -7,7 +7,6 @@
 
 import Combine
 import Foundation
-import SwiftUI
 
 /// 单个项目的 AI 选图标任务状态。
 struct LocalAIIconTaskState: Equatable, Sendable {

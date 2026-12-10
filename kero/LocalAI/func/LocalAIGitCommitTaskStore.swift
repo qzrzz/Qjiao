@@ -8,7 +8,6 @@
 
 import Combine
 import Foundation
-import SwiftUI
 
 /// 单个仓库的 AI Commit Message 任务状态。
 struct LocalAIGitCommitTaskState: Equatable, Sendable {

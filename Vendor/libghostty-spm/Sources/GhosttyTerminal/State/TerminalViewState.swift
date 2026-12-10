@@ -5,8 +5,8 @@
 //  Created by Lakr233 on 2026/3/16.
 //
 
+import Combine
 import Foundation
-import SwiftUI
 
 @MainActor
 public final class TerminalViewState: ObservableObject {

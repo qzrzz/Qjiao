@@ -683,7 +683,7 @@ final class PaneTab: nonisolated ObservableObject, nonisolated Identifiable {
     /// Fraction of an axis's total weight one keyboard-resize step shifts.
     private static let resizeStep: CGFloat = 0.05
     /// Smallest share any tile may be shrunk to — the same floor the drag
-    /// dividers enforce (`PaneLayoutView.minFraction`).
+    /// dividers enforce (`PaneWorkspaceView`).
     private static let minShare: CGFloat = 0.1
 
     func resizeUp() { resizeRows(toward: -1) }

@@ -3,11 +3,17 @@
 //  kero
 //
 
-import AppKit
-import SwiftUI
+import Foundation
 
-/// Git 提交编辑器：提供修改 Git 历史中任意提交（Reword 提交信息、修改作者、修补改动及丢弃提交）的核心逻辑与 UI 弹窗。
+/// Git 提交历史的读取及编辑命令。
 public enum GitCommitEditor {
+    static func isCurrent(repoRoot: String, branch: String?, headOID: String?) async -> Bool {
+        await Task.detached(priority: .userInitiated) {
+            guard let headOID, GitScanner.resolveRepositoryRoot(in: repoRoot) == repoRoot,
+                  let live = GitScanner.readBranchSnapshot(in: repoRoot, includeUpstream: false) else { return false }
+            return live.headOID == headOID && live.branch == branch
+        }.value
+    }
 
     /// 提交详细信息结构体
     public struct CommitDetails: Sendable, Equatable {
@@ -59,13 +65,13 @@ public enum GitCommitEditor {
     ) async -> CommitDetails? {
         let args = [
             "log", "-1",
-            "--pretty=format:%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%s%x1f%b",
-            commitHash
+            "--pretty=format:%H%x00%h%x00%an%x00%ae%x00%ad%x00%s%x00%b",
+            commitHash, "--"
         ]
         let res = await runGitAsync(args, in: repoRoot)
         guard res.status == 0 else { return nil }
 
-        let fields = res.stdout.split(separator: "\u{1f}", omittingEmptySubsequences: false)
+        let fields = res.stdout.split(separator: "\0", maxSplits: 6, omittingEmptySubsequences: false)
         guard fields.count >= 7 else { return nil }
 
         return CommitDetails(
@@ -101,7 +107,7 @@ public enum GitCommitEditor {
         }
 
         if isHead {
-            let res = await runGitAsync(["commit", "--amend", "-m", cleanMessage], in: repoRoot)
+            let res = await runGitAsync(["commit", "--amend", "--only", "-m", cleanMessage], in: repoRoot)
             return makeResult(from: res, label: "Reword HEAD commit")
         }
 
@@ -144,7 +150,7 @@ public enum GitCommitEditor {
         let newCommitHash = newCommitRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // 3. 将后续提交 rebase 到新 commit 上
-        let rebaseRes = await runGitAsync(["rebase", "--onto", newCommitHash, commitHash, "HEAD"], in: repoRoot)
+        let rebaseRes = await runGitAsync(["rebase", "--onto", newCommitHash, commitHash], in: repoRoot)
         return makeResult(from: rebaseRes, label: "Reword historical commit \(commitHash.prefix(7))")
     }
 
@@ -174,7 +180,7 @@ public enum GitCommitEditor {
         let authorSpec = "\(name) <\(email)>"
 
         if isHead {
-            let res = await runGitAsync(["commit", "--amend", "--author=\(authorSpec)", "--no-edit"], in: repoRoot)
+            let res = await runGitAsync(["commit", "--amend", "--only", "--author=\(authorSpec)", "--no-edit"], in: repoRoot)
             return makeResult(from: res, label: "Update HEAD author")
         }
 
@@ -218,7 +224,7 @@ public enum GitCommitEditor {
         }
         let newCommitHash = newCommitRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let rebaseRes = await runGitAsync(["rebase", "--onto", newCommitHash, commitHash, "HEAD"], in: repoRoot)
+        let rebaseRes = await runGitAsync(["rebase", "--onto", newCommitHash, commitHash], in: repoRoot)
         return makeResult(from: rebaseRes, label: "Update author for commit \(commitHash.prefix(7))")
     }
 
@@ -309,250 +315,5 @@ public enum GitCommitEditor {
                 : (res.launchError ?? "")
             return (res.launched ? res.exitCode : -1, stdout, stderr)
         }.value
-    }
-}
-
-// MARK: - SwiftUI Edit Commit Sheet
-
-/// 编辑 Git Commit 提交信息与作者的弹出窗口视图。
-public struct GitCommitEditSheet: View {
-    let repoRoot: String
-    let commitHash: String
-    let shortHash: String
-    let isHead: Bool
-    let onComplete: (_ success: Bool, _ errorMessage: String?) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var subject: String = ""
-    @State private var bodyText: String = ""
-    @State private var authorName: String = ""
-    @State private var authorEmail: String = ""
-    @State private var isLoading: Bool = true
-    @State private var isSaving: Bool = false
-    @State private var errorMessage: String? = nil
-    @State private var selectedTab: Int = 0
-
-    public init(
-        repoRoot: String,
-        commitHash: String,
-        shortHash: String,
-        isHead: Bool,
-        onComplete: @escaping (_ success: Bool, _ errorMessage: String?) -> Void
-    ) {
-        self.repoRoot = repoRoot
-        self.commitHash = commitHash
-        self.shortHash = shortHash
-        self.isHead = isHead
-        self.onComplete = onComplete
-    }
-
-    public var body: some View {
-        VStack(spacing: 0) {
-            // Header 标头
-            HStack(spacing: 8) {
-                Image(systemName: "pencil.circle.fill")
-                    .font(.system(size: 18))
-                    .foregroundStyle(Color(nsColor: Theme.cursor))
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(L10n.t("Edit Commit"))
-                            .font(SidebarTypography.body(.semibold))
-                        Text(shortHash)
-                            .font(SidebarTypography.caption(.medium, design: .monospaced))
-                            .foregroundStyle(Color(nsColor: Theme.cursor))
-                        if isHead {
-                            Text(L10n.t("HEAD"))
-                                .font(SidebarTypography.micro(.bold))
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(Color.primary.opacity(0.12)))
-                        }
-                    }
-                    Text(L10n.t("Modify commit message or author info"))
-                        .font(SidebarTypography.caption())
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 12)
-
-            Divider()
-
-            // 模式切换器 Picker
-            Picker("", selection: $selectedTab) {
-                Text(L10n.t("Commit Message")).tag(0)
-                Text(L10n.t("Author Info")).tag(1)
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 8)
-
-            // 内容区
-            if isLoading {
-                VStack(spacing: 12) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(L10n.t("Loading commit details…"))
-                        .font(SidebarTypography.caption())
-                        .foregroundStyle(.tertiary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                VStack(spacing: 12) {
-                    if selectedTab == 0 {
-                        // Edit Message Tab
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(L10n.t("Subject"))
-                                .font(SidebarTypography.caption(.medium))
-                                .foregroundStyle(.secondary)
-                            TextField("Commit title", text: $subject)
-                                .textFieldStyle(.roundedBorder)
-                                .font(SidebarTypography.body())
-
-                            Text(L10n.t("Description (Optional)"))
-                                .font(SidebarTypography.caption(.medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.top, 4)
-
-                            TextEditor(text: $bodyText)
-                                .font(SidebarTypography.body(design: .monospaced))
-                                .padding(4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .stroke(Color.primary.opacity(0.15), lineWidth: 1)
-                                )
-                                .frame(minHeight: 90)
-                        }
-                    } else {
-                        // Edit Author Tab
-                        VStack(alignment: .leading, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(L10n.t("Author Name"))
-                                    .font(SidebarTypography.caption(.medium))
-                                    .foregroundStyle(.secondary)
-                                TextField("e.g. John Doe", text: $authorName)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(SidebarTypography.body())
-                            }
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(L10n.t("Author Email"))
-                                    .font(SidebarTypography.caption(.medium))
-                                    .foregroundStyle(.secondary)
-                                TextField("e.g. john@example.com", text: $authorEmail)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(SidebarTypography.body())
-                            }
-
-                            Spacer()
-                        }
-                        .padding(.top, 4)
-                    }
-
-                    if let errorMessage {
-                        HStack(spacing: 6) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(Color(red: 0.88, green: 0.42, blue: 0.36))
-                            Text(errorMessage)
-                                .font(SidebarTypography.caption())
-                                .foregroundStyle(Color(red: 0.88, green: 0.42, blue: 0.36))
-                                .lineLimit(2)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-            }
-
-            Divider()
-
-            // Footer 底部控制栏
-            HStack(spacing: 10) {
-                Button(L10n.t("Cancel")) {
-                    dismiss()
-                }
-                .keyboardShortcut(.escape, modifiers: [])
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-
-                Spacer()
-
-                Button {
-                    saveChanges()
-                } label: {
-                    HStack(spacing: 6) {
-                        if isSaving {
-                            ProgressView().controlSize(.small)
-                        }
-                        Text(L10n.t("Save Changes"))
-                    }
-                }
-                .keyboardShortcut(.return, modifiers: [.command])
-                .buttonStyle(.borderedProminent)
-                .tint(Color(nsColor: Theme.cursor))
-                .controlSize(.regular)
-                .disabled(isLoading || isSaving || subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-        }
-        .frame(width: 440, height: 320)
-        .task {
-            await loadDetails()
-        }
-    }
-
-    private func loadDetails() async {
-        isLoading = true
-        if let details = await GitCommitEditor.getCommitDetails(in: repoRoot, commitHash: commitHash) {
-            subject = details.subject
-            bodyText = details.body
-            authorName = details.authorName
-            authorEmail = details.authorEmail
-        }
-        isLoading = false
-    }
-
-    private func saveChanges() {
-        guard !isSaving else { return }
-        isSaving = true
-        errorMessage = nil
-
-        Task {
-            let result: GitCommitEditor.EditResult
-            if selectedTab == 0 {
-                let fullMsg = bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? subject.trimmingCharacters(in: .whitespacesAndNewlines)
-                    : "\(subject.trimmingCharacters(in: .whitespacesAndNewlines))\n\n\(bodyText.trimmingCharacters(in: .whitespacesAndNewlines))"
-                result = await GitCommitEditor.rewordCommit(
-                    in: repoRoot,
-                    commitHash: commitHash,
-                    newMessage: fullMsg,
-                    isHead: isHead
-                )
-            } else {
-                result = await GitCommitEditor.updateAuthor(
-                    in: repoRoot,
-                    commitHash: commitHash,
-                    authorName: authorName,
-                    authorEmail: authorEmail,
-                    isHead: isHead
-                )
-            }
-
-            isSaving = false
-            if result.success {
-                onComplete(true, nil)
-                dismiss()
-            } else {
-                errorMessage = result.errorMessage ?? "Operation failed"
-                onComplete(false, result.errorMessage)
-            }
-        }
     }
 }

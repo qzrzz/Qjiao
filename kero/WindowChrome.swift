@@ -4,7 +4,6 @@
 //
 
 import AppKit
-import SwiftUI
 
 /// Keeps the traffic-light buttons aligned with the app's 38pt header bar:
 /// 20pt leading, vertically centered on the header's center line. AppKit
@@ -12,143 +11,96 @@ import SwiftUI
 ///
 /// 窗口亮暗由全局 `AppTheme`（`NSApp.appearance`）决定；项目主题只覆盖配色，
 /// 不再改 `window.appearance`。
-struct WindowChromeAccessor: NSViewRepresentable {
-    static let buttonCenterY: CGFloat = 21
+final class WindowChromeController {
     static let buttonLeading: CGFloat = 16
     static let buttonSpacing: CGFloat = 20
 
-    private let onAttach: (NSWindow) -> Void
+    private let buttonCenterY: CGFloat
+    private weak var window: NSWindow?
+    private var observers: [NSObjectProtocol] = []
 
-    init(onAttach: @escaping (NSWindow) -> Void = { _ in }) {
-        self.onAttach = onAttach
-    }
+    init(buttonCenterY: CGFloat = 21) { self.buttonCenterY = buttonCenterY }
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onAttach: onAttach)
-    }
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            context.coordinator.attach(from: view)
+    func attach(to window: NSWindow) {
+        guard window.isRegisteredWithApp, self.window !== window else { return }
+        detach()
+        self.window = window
+        // Keep the window non-movable globally. With hidden title bar +
+        // fullSizeContentView, `isMovable == true` lets AppKit claim
+        // mouse-drags in the header (including Tabs) as window moves,
+        // which steals SwiftUI tab-reorder gestures. Blank header
+        // surfaces opt in via WindowDragArea, which briefly re-enables
+        // moving only for that interaction.
+        window.isMovable = false
+        window.isMovableByWindowBackground = false
+        reposition()
+        // The initial system layout can land after us; catch up.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.reposition()
         }
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {
-        context.coordinator.attach(from: view)
-    }
-
-    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
-        coordinator.detach()
-    }
-
-    @MainActor
-    final class Coordinator {
-        /// Host view only. Never store a weak `NSWindow`: SwiftUI can call
-        /// `updateNSView` while the window is deallocating, and
-        /// `objc_storeWeak` then aborts (`Cannot form weak reference`).
-        private weak var hostView: NSView?
-        private var attachedWindowID: ObjectIdentifier?
-        private var observers: [NSObjectProtocol] = []
-        private let onAttach: (NSWindow) -> Void
-
-        init(onAttach: @escaping (NSWindow) -> Void) {
-            self.onAttach = onAttach
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.reposition()
         }
 
-        func attach(from view: NSView) {
-            guard let window = view.window, window.isRegisteredWithApp else { return }
-
-            // SwiftUI background layers can become translucent through the
-            // Appearance setting, so the AppKit window must not flatten them
-            // onto an opaque system background first.
-            window.isOpaque = false
-            window.backgroundColor = .clear
-            guard attachedWindowID != ObjectIdentifier(window) else { return }
-
-            detach()
-            hostView = view
-            attachedWindowID = ObjectIdentifier(window)
-            onAttach(window)
-            // Keep the window non-movable globally. With hidden title bar +
-            // fullSizeContentView, `isMovable == true` lets AppKit claim
-            // mouse-drags in the header (including Tabs) as window moves,
-            // which steals SwiftUI tab-reorder gestures. Blank header
-            // surfaces opt in via WindowDragArea, which briefly re-enables
-            // moving only for that interaction.
-            window.isMovable = false
-            window.isMovableByWindowBackground = false
-            reposition()
-            // The initial system layout can land after us; catch up.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                self?.reposition()
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.reposition()
-            }
-
-            let names: [Notification.Name] = [
-                NSWindow.didResizeNotification,
-                NSWindow.didEndLiveResizeNotification,
-                NSWindow.didBecomeKeyNotification,
-                NSWindow.didResignKeyNotification,
-                NSWindow.didBecomeMainNotification,
-                NSWindow.didResignMainNotification,
-                NSWindow.didExitFullScreenNotification,
-            ]
-            for name in names {
-                observers.append(NotificationCenter.default.addObserver(
-                    forName: name, object: window, queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        self?.reposition()
-                    }
-                })
-            }
-        }
-
-        func detach() {
-            for observer in observers {
-                NotificationCenter.default.removeObserver(observer)
-            }
-            observers.removeAll()
-            hostView = nil
-            attachedWindowID = nil
-        }
-
-        private func reposition() {
-            guard let window = hostView?.window, window.isRegisteredWithApp else { return }
-            // 拖窗进行中不要把 isMovable 打回 false，否则会中断 performWindowDrag。
-            if WindowDragSession.activeCount == 0 {
-                window.isMovable = false
-            }
-            window.isMovableByWindowBackground = false
-            guard !window.styleMask.contains(.fullScreen) else { return }
-            let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-            for (index, type) in types.enumerated() {
-                guard let button = window.standardWindowButton(type),
-                      let superview = button.superview
-                else { continue }
-                let centerInWindow = NSPoint(
-                    x: WindowChromeAccessor.buttonLeading + CGFloat(index) * WindowChromeAccessor.buttonSpacing + button.frame.width / 2,
-                    y: window.frame.height - WindowChromeAccessor.buttonCenterY
-                )
-                let center = superview.convert(centerInWindow, from: nil)
-                let origin = NSPoint(
-                    x: center.x - button.frame.width / 2,
-                    y: center.y - button.frame.height / 2
-                )
-                if button.frame.origin != origin {
-                    button.setFrameOrigin(origin)
+        let names: [Notification.Name] = [
+            NSWindow.didResizeNotification,
+            NSWindow.didEndLiveResizeNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,
+            NSWindow.didBecomeMainNotification,
+            NSWindow.didResignMainNotification,
+            NSWindow.didExitFullScreenNotification,
+        ]
+        for name in names {
+            observers.append(NotificationCenter.default.addObserver(
+                forName: name, object: window, queue: .main
+            ) { [weak self] _ in
+                assumeMainActor {
+                    self?.reposition()
                 }
+            })
+        }
+    }
+
+    func detach() {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        observers.removeAll()
+        window = nil
+    }
+
+    private func reposition() {
+        guard let window = window, window.isRegisteredWithApp else { return }
+        // 拖窗进行中不要把 isMovable 打回 false，否则会中断 performWindowDrag。
+        if WindowDragSession.activeCount == 0 {
+            window.isMovable = false
+        }
+        window.isMovableByWindowBackground = false
+        guard !window.styleMask.contains(.fullScreen) else { return }
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        for (index, type) in types.enumerated() {
+            guard let button = window.standardWindowButton(type),
+                  let superview = button.superview
+            else { continue }
+            let centerInWindow = NSPoint(
+                x: WindowChromeController.buttonLeading + CGFloat(index) * WindowChromeController.buttonSpacing + button.frame.width / 2,
+                y: window.frame.height - buttonCenterY
+            )
+            let center = superview.convert(centerInWindow, from: nil)
+            let origin = NSPoint(
+                x: center.x - button.frame.width / 2,
+                y: center.y - button.frame.height / 2
+            )
+            if button.frame.origin != origin {
+                button.setFrameOrigin(origin)
             }
         }
+    }
 
-        deinit {
-            for observer in observers {
-                NotificationCenter.default.removeObserver(observer)
-            }
+    deinit {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 }
@@ -164,7 +116,7 @@ private enum WindowDragSession {
 /// `hitTest` 在 bounds 内始终认领自己，避免空 NSView 在 SwiftUI 托管下偶发
 /// 打不中。拖窗优先原生 `performWindowDrag`（多桌面手感更好）；失败则按屏幕
 /// 坐标手动平移。全局 `isMovable == false`，仅在原生拖窗期间短暂打开。
-private class WindowDragNSView: NSView {
+class WindowDragNSView: NSView {
     /// 顶栏 Tabs 空白处右键额外提供布局切换。
     var includeTabsLayoutMenu = false
 
@@ -381,23 +333,6 @@ private class WindowDragNSView: NSView {
 
             window.setFrame(newFrame, display: true, animate: true)
         }
-    }
-}
-
-/// 明确指定的窗口移动拖拽区域。
-/// 仅空白背景应放置此视图；交互控件（Tabs / 按钮 / 输入框）放在其外，
-/// 以免与拖窗抢鼠标流。全局 `isMovable` 关闭时，只有本区域能移动窗口。
-struct WindowDragArea: NSViewRepresentable {
-    var includeTabsLayoutMenu = false
-
-    func makeNSView(context: Context) -> NSView {
-        let view = WindowDragNSView(frame: NSRect(x: 0, y: 0, width: 8, height: 8))
-        view.includeTabsLayoutMenu = includeTabsLayoutMenu
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        (nsView as? WindowDragNSView)?.includeTabsLayoutMenu = includeTabsLayoutMenu
     }
 }
 

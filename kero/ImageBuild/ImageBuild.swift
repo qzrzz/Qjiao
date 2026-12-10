@@ -130,16 +130,12 @@ enum ImageBuild {
         let effectiveVariants: [ImageExportVariant] = variants.isEmpty
             ? [ImageExportVariant(sizeText: "1x", suffix: "")]
             : variants
+        let inputs = Set(sourcePaths.map { ($0 as NSString).standardizingPath })
         for sourcePath in sourcePaths {
             for variant in effectiveVariants {
-                if resolveOutputPath(
-                    sourcePath: sourcePath,
-                    variant: variant,
-                    format: format,
-                    outputDirectory: outputDirectory
-                ).overwritesSource {
-                    return true
-                }
+                let output = resolveOutputPath(sourcePath: sourcePath, variant: variant,
+                                               format: format, outputDirectory: outputDirectory).path
+                if inputs.contains((output as NSString).standardizingPath) { return true }
             }
         }
         return false
@@ -176,6 +172,7 @@ enum ImageBuild {
             onProgress?(current, total)
         }
 
+        let protectedInputs = Set(sourcePaths.map { ($0 as NSString).standardizingPath })
         for sourcePath in sourcePaths {
             guard FileManager.default.fileExists(atPath: sourcePath) else {
                 for _ in effectiveVariants {
@@ -241,7 +238,7 @@ enum ImageBuild {
                     outputDirectory: outputDirectory
                 )
                 // 将覆盖原文但未勾选允许时，直接失败（UI 应已拦截开始）
-                if resolved.overwritesSource && !allowOverwriteSource {
+                if !allowOverwriteSource && protectedInputs.contains((resolved.path as NSString).standardizingPath) {
                     results.append(
                         ImageBuildResult(
                             success: false,
@@ -251,7 +248,7 @@ enum ImageBuild {
                             outputWidth: 0,
                             outputHeight: 0,
                             message: nil,
-                            errorMessage: "将覆盖原文件，请勾选「覆盖原文件」：\((sourcePath as NSString).lastPathComponent)"
+                            errorMessage: L10n.format("Confirm overwriting source file: %@", (resolved.path as NSString).lastPathComponent)
                         )
                     )
                     await advanceProgress()

@@ -19,7 +19,6 @@
 //
 
 import Cocoa
-import SwiftUI
 
 extension NativeTextViewWrapper.Coordinator {
     // The engine ships no built-in menu (API-only). It hands the default NSMenu + the

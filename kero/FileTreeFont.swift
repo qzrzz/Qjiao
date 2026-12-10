@@ -8,14 +8,15 @@
 //
 
 import AppKit
-import SwiftUI
 
 /// Files 树专用字体工具；与终端 `TerminalFont` 独立。
 enum FileTreeFont {
     /// 内置默认字体族显示名（nameID 1 / Family）。
     static let bundledFamily = "Inter Variable"
-    /// PostScript / 完整字体名，供 `NSFont(name:)` 与 SwiftUI `.custom` 解析。
+    /// PostScript / 完整字体名，供 `NSFont(name:)` 解析。
     static let bundledFontName = "InterVariable"
+
+    private static var resolvedNativeFont: (family: String, size: CGFloat, font: NSFont)?
 
     /// 设置页可选的字体族：内置 Inter 置顶，其余为系统已安装族。
     static func selectableFamilies() -> [String] {
@@ -35,43 +36,28 @@ enum FileTreeFont {
         return [bundledFamily] + installed
     }
 
-    /// 按 family + size 解析 SwiftUI Font。
-    /// 空字符串或内置族名 → 使用 process 内注册的 Inter Variable。
-    static func resolve(family: String, size: CGFloat) -> Font {
+    /// Files / CWD 面板正文用 AppKit 等宽数字字体。
+    @MainActor
+    static var nativeBody: NSFont {
+        let settings = AppSettings.shared
+        let size = CGFloat(settings.filesFontSize)
+        let family = settings.filesFontFamily
+        if let cached = resolvedNativeFont, cached.family == family, cached.size == size { return cached.font }
+        let named: NSFont?
         if family.isEmpty || family == bundledFamily {
-            // 优先 PostScript 名；部分系统只认 family 名时再回退。
-            if NSFont(name: bundledFontName, size: size) != nil {
-                return .custom(bundledFontName, size: size)
-            }
-            if NSFont(name: bundledFamily, size: size) != nil {
-                return .custom(bundledFamily, size: size)
-            }
-            // 注册失败时的最终回退，保证树仍可读。
-            return .system(size: size)
+            named = NSFont(name: bundledFontName, size: size) ?? NSFont(name: bundledFamily, size: size)
+        } else {
+            named = NSFont(name: family, size: size)
+                ?? NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: size)
         }
-        return .custom(family, size: size)
-    }
-
-    @MainActor
-    static var body: Font {
-        let settings = AppSettings.shared
-        return resolve(family: settings.filesFontFamily, size: CGFloat(settings.filesFontSize))
-    }
-
-    /// 文件大小等次要信息，略小于主字号。
-    @MainActor
-    static var caption: Font {
-        let settings = AppSettings.shared
-        let size = max(10, CGFloat(settings.filesFontSize) - 1)
-        return resolve(family: settings.filesFontFamily, size: size)
-    }
-
-    /// 折叠 chevron 等紧凑符号字号。
-    @MainActor
-    static var compact: Font {
-        let settings = AppSettings.shared
-        let size = max(9, CGFloat(settings.filesFontSize) - 3)
-        return .system(size: size, weight: .semibold)
+        let font = named ?? .monospacedDigitSystemFont(ofSize: size, weight: .regular)
+        let descriptor = font.fontDescriptor.addingAttributes([.featureSettings: [
+            [NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
+             NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector]
+        ]])
+        let resolved = NSFont(descriptor: descriptor, size: size) ?? font
+        resolvedNativeFont = (family, size, resolved)
+        return resolved
     }
 
     /// 密排行最小高度，随字号放大以免裁切。

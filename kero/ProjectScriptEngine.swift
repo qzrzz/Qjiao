@@ -7,8 +7,6 @@
 
 import CryptoKit
 import Foundation
-import GhosttyTerminal
-import SwiftUI
 
 // MARK: - 脚本分类枚举
 
@@ -127,20 +125,6 @@ public struct UniversalProjectScript: Identifiable, Equatable, Hashable {
 }
 
 // MARK: - 运行模式与状态
-
-public enum UniversalScriptRunMode: Equatable {
-    case normal
-    case withTime
-    case withInspect
-    case withProf
-    case custom(prefix: String)
-}
-
-public enum UniversalScriptStatus: Equatable {
-    case idle
-    case running
-    case stopping
-}
 
 /// 脚本执行过程追踪记录
 public struct UniversalScriptExecutionRecord: Identifiable {

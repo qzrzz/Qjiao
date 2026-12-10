@@ -8,7 +8,7 @@
 import Foundation
 
 /// 搜索选项参数配置结构
-public struct SearchOptions: Equatable, Codable {
+public nonisolated struct SearchOptions: Equatable, Codable, Sendable {
     /// 搜索查询关键字或正则表达式
     public var query: String = ""
     /// 替换文本内容
@@ -59,7 +59,7 @@ public enum FilesFindDisplayMode: String, CaseIterable, Identifiable {
 }
 
 /// 单条文本匹配项
-public struct MatchItem: Identifiable, Equatable, Sendable {
+public nonisolated struct MatchItem: Identifiable, Equatable, Sendable {
     /// 匹配项唯一标识符
     public let id: UUID
     /// 文件中的行号（基于 1）
@@ -99,7 +99,7 @@ public struct MatchItem: Identifiable, Equatable, Sendable {
 }
 
 /// 单个文件的搜索结果集合
-public struct FileSearchResult: Identifiable, Equatable, Sendable {
+public nonisolated struct FileSearchResult: Identifiable, Equatable, Sendable {
     /// 文件绝对路径作为 ID
     public var id: String { path }
     /// 文件绝对路径

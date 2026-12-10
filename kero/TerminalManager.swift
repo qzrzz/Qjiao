@@ -7,7 +7,6 @@ import AppKit
 import Combine
 import Foundation
 import GhosttyTerminal
-import SwiftUI
 import WebKit
 
 /// Files 面板的模式（文件树 / 全局搜寻）
@@ -28,18 +27,6 @@ enum RightPanel: String, Codable {
     case git
 }
 
-/// One Find menu command, routed from the menu bar to whichever find
-/// implementation the focused pane owns: Ghostty's own search in a terminal,
-/// `NSTextFinder`'s find bar in a file editor.
-enum FindAction {
-    case show
-    case replace
-    case hide
-    case next
-    case previous
-    case useSelection
-}
-
 private func shellQuote(_ value: String) -> String {
     "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
@@ -57,16 +44,6 @@ extension Notification.Name {
 final class TerminalManager: nonisolated ObservableObject {
     @Published var projects: [Project] = []
     @Published var selectedProjectID: UUID? {
-        willSet {
-            // Diff hosts are expensive WebKit trees. Once a project has put
-            // them in this window, keep that project's stack mounted across
-            // project switches just as ContentView already does across tab
-            // switches. Reattaching every open diff can otherwise block the
-            // main thread while AppKit rebuilds the window/view hierarchy.
-            if let selectedProjectID, selectedProjectID != newValue {
-                retainedDiffProjectIDs.insert(selectedProjectID)
-            }
-        }
         didSet {
             if chromeSelectedProjectID != selectedProjectID {
                 chromeSelectedProjectID = selectedProjectID
@@ -93,10 +70,6 @@ final class TerminalManager: nonisolated ObservableObject {
     /// re-publish them so views observing the manager stay current.
     private var projectObservations: [UUID: AnyCancellable] = [:]
     private var projectThemeObservations: [UUID: AnyCancellable] = [:]
-    /// Projects whose diff stacks have already been mounted in this window.
-    /// Unvisited restored projects stay lazy so launch does not instantiate all
-    /// of their WKWebViews at once.
-    private var retainedDiffProjectIDs: Set<UUID> = []
     private var projectCounter = 0
     private var settingsObservation: AnyCancellable?
     private var zshIdleTitleObservation: AnyCancellable?
@@ -110,7 +83,7 @@ final class TerminalManager: nonisolated ObservableObject {
     /// SwiftUI TextField can reuse the same responder for the palette itself.
     private weak var commandPalettePreviousResponder: NSResponder?
     private weak var commandPaletteWindow: NSWindow?
-    /// Window hosting this manager, once SwiftUI has attached its content.
+    /// Window hosting this manager after AppKit presents its content.
     /// Finder service requests use it to target the active Qjiao window.
     private weak var window: NSWindow?
     /// The untouched project created before the first window appears. A Finder
@@ -126,9 +99,9 @@ final class TerminalManager: nonisolated ObservableObject {
     /// each manager/project.
     static var automationManagers: [TerminalManager] { registry }
     /// Folder requests can arrive while macOS is still launching Qjiao, before
-    /// a WindowGroup has produced a manager/window to receive them.
+    /// an application window is available to receive them.
     private static var pendingDirectories: [String] = []
-    /// Captured from SwiftUI's openWindow environment so a Finder request can
+    /// Provided by the window coordinator so a Finder request can
     /// reopen Qjiao after the user has closed its last window.
     private static var windowOpener: (() -> Void)?
     /// Window snapshots loaded from disk that no window has claimed yet.
@@ -257,14 +230,9 @@ final class TerminalManager: nonisolated ObservableObject {
         selectedProject?.selectedSession
     }
 
-    /// Diff stacks that should remain in the window hierarchy. The selected
-    /// project is included immediately; previously selected projects remain
-    /// only when they actually own a diff.
-    var projectsWithMountedDiffs: [Project] {
-        projects.filter {
-            $0.id == selectedProjectID
-                || (retainedDiffProjectIDs.contains($0.id) && $0.hasDiffs)
-        }
+    /// 供原生工作区回收已经关闭的 Diff 宿主，未访问的标签仍保持惰性。
+    var openDiffIDs: Set<UUID> {
+        Set(projects.lazy.flatMap(\.tabs).flatMap(\.diffs).map(\.id))
     }
 
     /// 当 AppSettings 的 zshIdleTitleStyle 发生变化时，即时刷新全部打开终端 Session 的 UI 标签标题。
@@ -327,7 +295,7 @@ final class TerminalManager: nonisolated ObservableObject {
     }
 
     /// Routes folders from the Finder service into the active Qjiao window.
-    /// If no window exists yet, the next WindowGroup manager claims them.
+    /// If no window exists yet, the next main window claims them.
     static func openDirectories(_ directories: [String]) {
         guard !directories.isEmpty else { return }
         let manager = registry.first { $0.window === NSApp.keyWindow }
@@ -347,11 +315,10 @@ final class TerminalManager: nonisolated ObservableObject {
         manager.window?.makeKeyAndOrderFront(nil)
     }
 
-    /// Called as soon as SwiftUI gives this manager an AppKit window. A
+    /// Called as soon as the window coordinator presents an AppKit window. A
     /// launch-time Finder request may have been queued before that happened.
     func attach(to window: NSWindow) {
-        // SwiftUI may invoke the chrome accessor while NSWindow is
-        // deallocating; forming a weak reference then aborts.
+        // Only attach windows still registered with NSApplication.
         guard NSApp.windows.contains(where: { $0 === window }) else { return }
         self.window = window
         let directories = Self.takePendingDirectories()
@@ -505,7 +472,6 @@ final class TerminalManager: nonisolated ObservableObject {
         projects.remove(at: index)
         projectObservations[project.id] = nil
         projectThemeObservations[project.id] = nil
-        retainedDiffProjectIDs.remove(project.id)
         if selectedProjectID == project.id {
             let neighbor = min(index, projects.count - 1)
             selectedProjectID = neighbor >= 0 ? projects[neighbor].id : nil
@@ -564,7 +530,6 @@ final class TerminalManager: nonisolated ObservableObject {
         projects.remove(at: index)
         projectObservations[project.id] = nil
         projectThemeObservations[project.id] = nil
-        retainedDiffProjectIDs.remove(project.id)
         if selectedProjectID == project.id {
             let neighbor = min(index, projects.count - 1)
             selectedProjectID = neighbor >= 0 ? projects[neighbor].id : nil
@@ -1578,8 +1543,7 @@ final class TerminalManager: nonisolated ObservableObject {
         isCommandPaletteVisible = false
     }
 
-    /// Called by the palette after SwiftUI has actually removed its focused
-    /// search field from the window.
+    /// Called after the native palette has removed its focused search field.
     func restoreFocusAfterCommandPalette() {
         let window = commandPaletteWindow
         let responder = commandPalettePreviousResponder

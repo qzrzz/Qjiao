@@ -2,7 +2,6 @@
 //  https://github.com/krzyzanowskim/STTextView/blob/main/LICENSE.md
 
 import AppKit
-import SwiftUI
 
 open class STCompletionViewController: NSViewController, STCompletionViewControllerProtocol {
 

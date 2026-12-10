@@ -5,7 +5,6 @@
 
 import AppKit
 import Combine
-import SwiftUI
 
 // MARK: - 排版常量
 
@@ -52,305 +51,6 @@ enum HexLayout {
     }
 }
 
-// MARK: - 搜索 / 替换 / 跳转模型
-
-/// 搜索输入的解析模式：按 UTF-8 文本字节匹配，或按十六进制字节匹配。
-enum HexSearchMode: String, CaseIterable, Identifiable {
-    case text = "TEXT"
-    case hex = "HEX"
-
-    var id: String { rawValue }
-}
-
-/// 十六进制搜索模式：每个模式字节由高 / 低 nibble 组成，nil 表示该 nibble 通配
-/// （`??` 整字节通配，`4?` / `?F` nibble 通配）。文本模式无通配。
-struct HexSearchPattern: Equatable {
-    struct Byte: Equatable {
-        var high: UInt8?
-        var low: UInt8?
-
-        /// 无通配时的确定字节；含通配返回 nil。
-        var value: UInt8? {
-            guard let high, let low else { return nil }
-            return (high << 4) | low
-        }
-    }
-
-    let bytes: [Byte]
-
-    /// 解析失败（空输入 / 非法 hex 字符 / 奇数位）时返回 nil。
-    static func parse(query: String, mode: HexSearchMode) -> HexSearchPattern? {
-        switch mode {
-        case .text:
-            let bytes = query.utf8.map { Byte(high: $0 >> 4, low: $0 & 0xF) }
-            return bytes.isEmpty ? nil : HexSearchPattern(bytes: bytes)
-        case .hex:
-            var cleaned = query
-                .replacingOccurrences(of: "0x", with: " ")
-                .replacingOccurrences(of: "0X", with: " ")
-            cleaned.removeAll { $0.isWhitespace || $0 == "," || $0 == "_" }
-            guard !cleaned.isEmpty else { return nil }
-
-            var pattern: [Byte] = []
-            var index = cleaned.startIndex
-            while index < cleaned.endIndex {
-                let distance = cleaned.distance(from: index, to: cleaned.endIndex)
-                let next = cleaned.index(index, offsetBy: min(2, distance))
-                let pair = String(cleaned[index..<next])
-
-                if pair.count == 1 {
-                    // 奇数长度的最后一个字符：单独 `?` 视为整字节通配，否则非法
-                    guard pair == "?" else { return nil }
-                    pattern.append(Byte(high: nil, low: nil))
-                } else {
-                    let chars = Array(pair)
-                    let high = nibble(chars[0])
-                    let low = nibble(chars[1])
-                    guard high != nil || chars[0] == "?",
-                          low != nil || chars[1] == "?"
-                    else { return nil }
-                    pattern.append(Byte(high: high, low: low))
-                }
-                index = next
-            }
-            return pattern.isEmpty ? nil : HexSearchPattern(bytes: pattern)
-        }
-    }
-
-    /// `?` 返回 nil（通配），合法 hex 数字返回其值，非法字符返回哨兵。
-    private static func nibble(_ character: Character) -> UInt8? {
-        guard character != "?", let value = character.hexDigitValue, value < 16 else {
-            return nil
-        }
-        return UInt8(value)
-    }
-
-    /// 在数据中查找全部匹配区间（按位置升序、不重叠）。
-    /// `ignoreCase` 仅对文本模式的 ASCII 字母生效（hex 模式天然大小写无关）。
-    static func find(pattern: HexSearchPattern, in data: Data, ignoreCase: Bool) -> [Range<Int>] {
-        guard !pattern.bytes.isEmpty, !data.isEmpty else { return [] }
-        // 忽略大小写：对 ASCII 字母折叠后搜索（折叠不改变字节数与位置映射）
-        let folded: [UInt8]
-        if ignoreCase {
-            folded = data.map(foldByte)
-        } else {
-            folded = [UInt8](data)
-        }
-        let hasWildcard = pattern.bytes.contains { $0.high == nil || $0.low == nil }
-        if hasWildcard {
-            return naiveSearch(pattern: pattern.bytes, in: folded)
-        }
-        let concrete = pattern.bytes.map { byte in
-            let value = (byte.high! << 4) | byte.low!
-            return ignoreCase ? foldByte(value) : value
-        }
-        return kmpSearch(pattern: concrete, in: folded)
-    }
-
-    private static func foldByte(_ byte: UInt8) -> UInt8 {
-        (0x41...0x5A).contains(byte) ? byte + 0x20 : byte
-    }
-
-    /// 带 nibble 通配的朴素搜索：模式通常很短，最坏 O(n·m) 在后台任务中可接受。
-    private static func naiveSearch(pattern: [Byte], in data: [UInt8]) -> [Range<Int>] {
-        let count = data.count
-        let length = pattern.count
-        guard length <= count else { return [] }
-        var matches: [Range<Int>] = []
-        var start = 0
-        while start <= count - length {
-            var matched = true
-            for offset in 0..<length {
-                let byte = data[start + offset]
-                let expected = pattern[offset]
-                if let high = expected.high, byte >> 4 != high {
-                    matched = false
-                    break
-                }
-                if let low = expected.low, byte & 0xF != low {
-                    matched = false
-                    break
-                }
-            }
-            if matched {
-                matches.append(start..<(start + length))
-                start += length
-            } else {
-                start += 1
-            }
-        }
-        return matches
-    }
-
-    /// KMP：无通配的确定模式，最坏 O(n + m)。
-    private static func kmpSearch(pattern: [UInt8], in data: [UInt8]) -> [Range<Int>] {
-        guard !pattern.isEmpty, pattern.count <= data.count else { return [] }
-        var fail = [Int](repeating: 0, count: pattern.count)
-        var k = 0
-        for i in 1..<pattern.count {
-            while k > 0, pattern[i] != pattern[k] { k = fail[k - 1] }
-            if pattern[i] == pattern[k] { k += 1 }
-            fail[i] = k
-        }
-        var matches: [Range<Int>] = []
-        var j = 0
-        for i in 0..<data.count {
-            while j > 0, data[i] != pattern[j] { j = fail[j - 1] }
-            if data[i] == pattern[j] { j += 1 }
-            if j == pattern.count {
-                matches.append((i - pattern.count + 1)..<(i + 1))
-                j = fail[j - 1]
-            }
-        }
-        return matches
-    }
-}
-
-/// 工具条 → 编辑器视图的命令：跳转偏移、展示并选中匹配。
-enum HexEditorCommand {
-    case jump(to: Int)
-    case showMatch(index: Int)
-}
-
-// MARK: - SwiftUI 包装
-
-/// 二进制文件的十六进制编辑器：偏移 / Hex / ASCII 三列，可点选、拖选、
-/// 直接键入十六进制或 ASCII 字符编辑，⌘C / ⌘V / ⌘Z 走编辑器自身的
-/// UndoManager（与文本编辑器同策略，避免共享窗口撤销栈的悬垂记录）。
-struct HexEditorView: NSViewRepresentable {
-    let file: FileTab
-    let palette: EditorPalette
-    var isFocused: Bool = true
-    var onFocused: () -> Void = {}
-    var onSplit: (PaneDropEdge) -> Void = { _ in }
-    var onNewBrowserTab: (String?) -> Void = { _ in }
-    var onNewBrowserPane: (String?) -> Void = { _ in }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(file: file)
-    }
-
-    final class Coordinator: NSObject {
-        let file: FileTab
-        var wasFocused = false
-        var scrollObserver: (any NSObjectProtocol)?
-
-        init(file: FileTab) {
-            self.file = file
-        }
-
-        deinit {
-            if let scrollObserver {
-                NotificationCenter.default.removeObserver(scrollObserver)
-            }
-        }
-    }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = PreferredScrollerScrollView()
-        scrollView.wantsLayer = true
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.drawsBackground = false
-        scrollView.horizontalScrollElasticity = .none
-        // 与文本编辑器一致：全尺寸内容视图下不叠加标题栏 inset。
-        scrollView.automaticallyAdjustsContentInsets = false
-        scrollView.contentInsets = NSEdgeInsets()
-        scrollView.clipsToBounds = true
-
-        let editor = HexEditorNSView(file: file, palette: palette)
-        editor.onFocused = onFocused
-        editor.splitTarget.onSplit = onSplit
-        editor.splitTarget.onNewBrowserTab = onNewBrowserTab
-        editor.splitTarget.onNewBrowserPane = onNewBrowserPane
-        scrollView.documentView = editor
-
-        // 恢复光标 / 选区（字节偏移即 editorState 的字符位置语义）
-        editor.restore(state: file.editorState)
-        // 供分屏拖拽缩略图快照使用。
-        file.editorView = scrollView
-
-        // 滚动位置与光标视野在首次布局后恢复；没有保存过滚动位置则滚到光标处。
-        let state = file.editorState
-        DispatchQueue.main.async { [weak scrollView, weak editor] in
-            guard let scrollView, let editor else { return }
-            scrollView.layoutSubtreeIfNeeded()
-            let clipView = scrollView.contentView
-            if state.scrollX != nil || state.scrollY != nil {
-                clipView.setBoundsOrigin(NSPoint(x: state.scrollX ?? 0, y: state.scrollY ?? 0))
-                scrollView.reflectScrolledClipView(clipView)
-            }
-            editor.syncDocumentWidth(to: clipView.bounds.width)
-            if state.scrollX == nil && state.scrollY == nil {
-                editor.scrollCursorIntoViewOnMount()
-            }
-        }
-
-        // 滚动位置写回 editorState，随会话快照持久化；同时让文档宽度跟随
-        // 视口（窄于内容时保留横向滚动）。
-        context.coordinator.scrollObserver = NotificationCenter.default.addObserver(
-            forName: NSView.boundsDidChangeNotification,
-            object: scrollView.contentView,
-            queue: .main
-        ) { [weak scrollView, weak file] _ in
-            MainActor.assumeIsolated {
-                guard let file, let scrollView else { return }
-                let clipView = scrollView.contentView
-                file.editorState.scrollX = clipView.bounds.origin.x
-                file.editorState.scrollY = clipView.bounds.origin.y
-                (scrollView.documentView as? HexEditorNSView)?
-                    .syncDocumentWidth(to: clipView.bounds.width)
-            }
-        }
-
-        // 外部文件变动（事件监听）静默重载后刷新视图。
-        file.onReloadHexData = { [weak editor] in
-            editor?.reloadFromFile()
-        }
-
-        if isFocused {
-            DispatchQueue.main.async {
-                editor.window?.makeFirstResponder(editor)
-            }
-        }
-        context.coordinator.wasFocused = isFocused
-        return scrollView
-    }
-
-    func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        guard let editor = scrollView.documentView as? HexEditorNSView else { return }
-        editor.onFocused = onFocused
-        editor.splitTarget.onSplit = onSplit
-        editor.splitTarget.onNewBrowserTab = onNewBrowserTab
-        editor.splitTarget.onNewBrowserPane = onNewBrowserPane
-        if editor.palette != palette {
-            editor.palette = palette
-            editor.needsDisplay = true
-        }
-        if isFocused, !context.coordinator.wasFocused {
-            DispatchQueue.main.async {
-                editor.window?.makeFirstResponder(editor)
-            }
-        }
-        context.coordinator.wasFocused = isFocused
-    }
-
-    /// 与文本编辑器一致：占满 SwiftUI 给出的空间，不参与窗口理想尺寸计算。
-    func sizeThatFits(
-        _ proposal: ProposedViewSize, nsView: NSScrollView, context: Context
-    ) -> CGSize? {
-        func resolve(_ value: CGFloat?, fallback: CGFloat) -> CGFloat {
-            guard let value, value.isFinite else { return fallback }
-            return value
-        }
-        return CGSize(
-            width: resolve(proposal.width, fallback: nsView.frame.width),
-            height: resolve(proposal.height, fallback: nsView.frame.height)
-        )
-    }
-}
-
 // MARK: - 编辑器本体
 
 /// 十六进制编辑器核心视图：作为 NSScrollView 的 documentView 存在，
@@ -378,6 +78,7 @@ final class HexEditorNSView: NSView {
     private var trackingAreaRef: NSTrackingArea?
     /// 监听 FileTab 发布的状态变化：重绘（搜索高亮等）并在数据长度变化时重建几何。
     private var fileObservation: AnyCancellable?
+    private var dataObservation: AnyCancellable?
     private var lastDataCount = 0
 
     override var isFlipped: Bool { true }
@@ -395,10 +96,24 @@ final class HexEditorNSView: NSView {
                 self?.syncAfterModelChange()
             }
         }
-        // 工具条（搜索跳转 / 替换）通过命令驱动光标与视野。
-        file.onHexEditorCommand = { [weak self] command in
-            self?.handle(command)
+        dataObservation = file.hexDataDidChange.sink { [weak self] in
+            MainActor.assumeIsolated { self?.syncAfterModelChange() }
         }
+
+    }
+
+    func activateCallbacks() {
+        file.hexEditorOwner = self
+        file.onHexEditorCommand = { [weak self] command in self?.handle(command) }
+        file.onReloadHexData = { [weak self] in self?.reloadFromFile() }
+        syncAfterModelChange()
+        updateSelectionSummary()
+    }
+    func detachCallbacks() {
+        guard file.hexEditorOwner === self else { return }
+        file.hexEditorOwner = nil
+        file.onHexEditorCommand = nil
+        file.onReloadHexData = nil
     }
 
     required init?(coder: NSCoder) {
@@ -519,6 +234,7 @@ final class HexEditorNSView: NSView {
     }
 
     private func updateSelectionSummary() {
+        guard file.hexEditorOwner === self else { return }
         let range = selectedRange
         file.updateHexSelection(offset: range.location, length: range.length)
     }
@@ -587,8 +303,8 @@ final class HexEditorNSView: NSView {
 
         let y = (HexLayout.headerHeight - HexLayout.lineHeight) / 2
         drawString(L10n.t("Offset"), at: NSPoint(x: HexLayout.gutterX, y: y), color: palette.gutterText)
-        drawString("Hex", at: NSPoint(x: HexLayout.hexX, y: y), color: palette.gutterText)
-        drawString("ASCII", at: NSPoint(x: HexLayout.asciiX, y: y), color: palette.gutterText)
+        drawString(L10n.t("Hex"), at: NSPoint(x: HexLayout.hexX, y: y), color: palette.gutterText)
+        drawString(L10n.t("ASCII"), at: NSPoint(x: HexLayout.asciiX, y: y), color: palette.gutterText)
     }
 
     private func drawRow(_ row: Int, data: Data, selection: NSRange) {
@@ -1097,60 +813,4 @@ final class HexEditorNSView: NSView {
 
 private enum HexEditMode {
     case hex, ascii
-}
-
-// MARK: - 底部状态栏
-
-/// 十六进制编辑器状态栏：保存状态、文件大小、光标偏移 / 选区字节数，
-/// 以及右侧的「跳转到偏移」按钮（弹出 DEC / HEX 对话框）。
-struct HexEditorStatusBar: View {
-    @ObservedObject var file: FileTab
-    @State private var isJumpHovering = false
-
-    var body: some View {
-        HStack(spacing: 9) {
-            FileSaveStatusButton(file: file)
-            Text(file.editorFileSize)
-                .monospacedDigit()
-                .macTooltip(L10n.t("File Size"), position: .top)
-            Spacer()
-            if let summary = file.hexSelectionSummary {
-                Text(summary)
-                    .monospacedDigit()
-                    .macTooltip(L10n.t("Selection Summary"), position: .top)
-            }
-            Text("Hex")
-                .macTooltip(L10n.t("Hex Editor"), position: .top)
-
-            Divider()
-                .frame(height: 12)
-                .padding(.horizontal, 2)
-
-            Button {
-                file.presentHexJumpDialog()
-            } label: {
-                Image(systemName: "location")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18, height: 18)
-                    .background(
-                        Circle().fill(
-                            isJumpHovering
-                                ? Color.primary.opacity(0.08)
-                                : Color.clear
-                        )
-                    )
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .onHover { isJumpHovering = $0 }
-            .macTooltip(L10n.t("Jump to Offset"), position: .top)
-            .accessibilityLabel(L10n.t("Jump to Offset"))
-        }
-        .font(.system(size: 11))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 10)
-        .frame(height: 24)
-        .background(Color.primary.opacity(0.035))
-    }
 }

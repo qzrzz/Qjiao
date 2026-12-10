@@ -147,7 +147,7 @@
 				AA10000000000000000000C0 /* XCLocalSwiftPackageReference "Vendor/STTextView" */,
 				AA10000000000000000000B0 /* XCLocalSwiftPackageReference "Vendor/libghostty-spm" */,
 				AA30000000000000000000A0 /* XCLocalSwiftPackageReference "Vendor/TreeSitterTSX" */,
-				AA10000000000000000000D0 /* XCRemoteSwiftPackageReference "PierreDiffsSwift" */,
+				AA10000000000000000000D0 /* XCLocalSwiftPackageReference "Vendor/PierreDiffsSwift" */,
 				AA10000000000000000000E0 /* XCRemoteSwiftPackageReference "Sparkle" */,
 				AA20000000000000000000A0 /* XCRemoteSwiftPackageReference "STTextView-Plugin-Neon" */,
 				AA60000000000000000000A0 /* XCRemoteSwiftPackageReference "FuzzyMatch" */,
@@ -307,7 +307,7 @@
 				CODE_SIGN_ENTITLEMENTS = kero/kero.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 174;
+				CURRENT_PROJECT_VERSION = 175;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
@@ -322,7 +322,7 @@
 					"$(PROJECT_DIR)/kero/VendorBin/lib",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.6;
-				MARKETING_VERSION = 1.1.74;
+				MARKETING_VERSION = 1.1.75;
 				PRODUCT_BUNDLE_IDENTIFIER = com.qzrzz.qjiao;
 				PRODUCT_NAME = Qjiao;
 				REGISTER_APP_GROUPS = YES;
@@ -344,7 +344,7 @@
 				CODE_SIGN_ENTITLEMENTS = kero/kero.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 174;
+				CURRENT_PROJECT_VERSION = 175;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
@@ -359,7 +359,7 @@
 					"$(PROJECT_DIR)/kero/VendorBin/lib",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.6;
-				MARKETING_VERSION = 1.1.74;
+				MARKETING_VERSION = 1.1.75;
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.qzrzz.qjiao;
 				PRODUCT_NAME = Qjiao;
@@ -411,17 +411,13 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Vendor/swift-markdown-engine;
 		};
+		AA10000000000000000000D0 /* XCLocalSwiftPackageReference "Vendor/PierreDiffsSwift" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Vendor/PierreDiffsSwift;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-		AA10000000000000000000D0 /* XCRemoteSwiftPackageReference "PierreDiffsSwift" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/egoist-labs/PierreDiffsSwift";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 1.4.1;
-			};
-		};
 		AA10000000000000000000E0 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/sparkle-project/Sparkle";
@@ -463,7 +459,7 @@
 		};
 		AA10000000000000000000D1 /* PierreDiffsSwift */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = AA10000000000000000000D0 /* XCRemoteSwiftPackageReference "PierreDiffsSwift" */;
+			package = AA10000000000000000000D0 /* XCLocalSwiftPackageReference "Vendor/PierreDiffsSwift" */;
 			productName = PierreDiffsSwift;
 		};
 		AA10000000000000000000E1 /* Sparkle */ = {

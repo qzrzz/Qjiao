@@ -8,7 +8,6 @@
 //
 
 import AppKit
-import SwiftUI
 
 // MARK: - Source
 
@@ -1156,73 +1155,4 @@ enum TerminalProcessIdentity {
         return args
     }
 
-}
-
-// MARK: - SwiftUI
-
-/// 终端应用图标视图；找不到资源时回退 SF Symbol `terminal`。
-struct TerminalAppIconView: View {
-    let source: TerminalAppIconSource
-    var size: CGFloat = 12
-    var isSelected: Bool = true
-    @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var themeChanges = Theme.changes
-    @ObservedObject private var settings = AppSettings.shared
-
-    /// 外观可能由 SwiftUI 的 colorScheme 或 AppSettings 的强制模式驱动；
-    /// 两者都纳入身份，避免 LazyVStack 复用旧的 NSImage 视图。
-    private var appearanceID: String {
-        "\(settings.theme.rawValue):\(colorScheme == .dark ? "dark" : "light")"
-    }
-
-    /// 按当前外观解析实际图标：深色模式优先 `darkPath` 变体。
-    private var effectiveSource: TerminalAppIconSource {
-        switch source {
-        case .imageFile(let path, let darkPath):
-            if colorScheme == .dark, let darkPath {
-                return .imageFile(path: darkPath, darkPath: nil)
-            }
-            return .imageFile(path: path, darkPath: nil)
-        case .material:
-            return source
-        }
-    }
-
-    var body: some View {
-        let _ = themeChanges
-        let catalog = TerminalAppIconCatalog.shared
-        let source = effectiveSource
-        let isDark = colorScheme == .dark
-        let prefersLight = !isDark
-        if let image = catalog.image(for: source, pointSize: size, prefersLight: prefersLight) {
-            let template = catalog.isTemplate(source)
-            // 非模板图标在浅/深外观下与背景对比度不足时，重绘为剪影并用主题色填充。
-            let recolor = !template && catalog.shouldRecolor(source: source, prefersLight: prefersLight, isDark: isDark)
-            let displayImage = recolor
-                ? (catalog.silhouetteImage(for: source, pointSize: size, prefersLight: prefersLight) ?? image)
-                : image
-            let isMask = template || recolor
-            Image(nsImage: displayImage)
-                .resizable()
-                .interpolation(.high)
-                .renderingMode(isMask ? .template : .original)
-                .aspectRatio(contentMode: .fit)
-                .frame(width: size, height: size)
-                .foregroundStyle(
-                    isMask
-                        ? AnyShapeStyle(isSelected ? Color(nsColor: Theme.cursor) : Theme.secondaryColor)
-                        : AnyShapeStyle(Color.primary)
-                )
-                .opacity(isSelected || isMask ? 1 : 0.72)
-                .accessibilityHidden(true)
-                .id(appearanceID)
-        } else {
-            Image(systemName: "terminal")
-                .font(.system(size: size * 0.85, weight: .medium))
-                .foregroundStyle(isSelected ? Color(nsColor: Theme.cursor) : Theme.secondaryColor)
-                .frame(width: size, height: size)
-                .accessibilityHidden(true)
-                .id(appearanceID)
-        }
-    }
 }

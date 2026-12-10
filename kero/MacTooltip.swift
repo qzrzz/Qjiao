@@ -7,7 +7,6 @@
 //
 
 import AppKit
-import SwiftUI
 
 /// 原生 macOS Tooltip 弹出方位（相对锚点控件）
 enum MacTooltipPosition {
@@ -16,6 +15,8 @@ enum MacTooltipPosition {
     case leading
     case trailing
 }
+
+enum MacTooltipAlignment { case leading, center, trailing }
 
 // MARK: - Presenter (single global panel)
 
@@ -50,6 +51,7 @@ enum MacTooltipPresenter {
         shortcut: String?,
         anchor: NSView,
         position: MacTooltipPosition,
+        alignment: MacTooltipAlignment = .center,
         delay: TimeInterval
     ) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -65,7 +67,7 @@ enum MacTooltipPresenter {
             }
             guard !Task.isCancelled else { return }
             guard currentAnchor === anchor, anchor.window != nil else { return }
-            showNow(text: trimmed, shortcut: shortcut, anchor: anchor, position: position)
+            showNow(text: trimmed, shortcut: shortcut, anchor: anchor, position: position, alignment: alignment)
         }
     }
 
@@ -88,7 +90,8 @@ enum MacTooltipPresenter {
         text: String,
         shortcut: String?,
         anchor: NSView,
-        position: MacTooltipPosition
+        position: MacTooltipPosition,
+        alignment: MacTooltipAlignment
     ) {
         guard let hostWindow = anchor.window else { return }
         let panel = ensurePanel()
@@ -113,6 +116,7 @@ enum MacTooltipPresenter {
         // 定位按「气泡」几何算，再减去阴影边距得到窗口原点。
         let bubbleOrigin = clampedOrigin(
             preferred: position,
+            alignment: alignment,
             anchorScreen: anchorScreen,
             size: bubbleSize,
             screen: hostWindow.screen ?? NSScreen.main
@@ -303,6 +307,7 @@ enum MacTooltipPresenter {
     /// 优先按 preferred 放置；放不下则翻转；再夹进屏幕可见区。
     private static func clampedOrigin(
         preferred: MacTooltipPosition,
+        alignment: MacTooltipAlignment,
         anchorScreen: CGRect,
         size: CGSize,
         screen: NSScreen?
@@ -312,14 +317,14 @@ enum MacTooltipPresenter {
         let candidates = orderedPositions(preferred)
 
         for position in candidates {
-            let origin = origin(for: position, anchor: anchorScreen, size: size)
+            let origin = origin(for: position, alignment: alignment, anchor: anchorScreen, size: size)
             let frame = CGRect(origin: origin, size: size)
             if visible.insetBy(dx: 2, dy: 2).contains(frame) {
                 return origin
             }
         }
 
-        var origin = origin(for: preferred, anchor: anchorScreen, size: size)
+        var origin = origin(for: preferred, alignment: alignment, anchor: anchorScreen, size: size)
         origin.x = min(
             max(origin.x, visible.minX + 2),
             max(visible.maxX - size.width - 2, visible.minX + 2)
@@ -343,18 +348,25 @@ enum MacTooltipPresenter {
     /// Cocoa 屏幕坐标：原点在左下，y 向上。
     private static func origin(
         for position: MacTooltipPosition,
+        alignment: MacTooltipAlignment,
         anchor: CGRect,
         size: CGSize
     ) -> CGPoint {
+        let alignedX: CGFloat
+        switch alignment {
+        case .leading: alignedX = anchor.minX
+        case .center: alignedX = anchor.midX - size.width / 2
+        case .trailing: alignedX = anchor.maxX - size.width
+        }
         switch position {
         case .top:
             return CGPoint(
-                x: anchor.midX - size.width / 2,
+                x: alignedX,
                 y: anchor.maxY + gap
             )
         case .bottom:
             return CGPoint(
-                x: anchor.midX - size.width / 2,
+                x: alignedX,
                 y: anchor.minY - gap - size.height
             )
         case .leading:
@@ -406,90 +418,5 @@ enum MacTooltipPresenter {
         }
         parentWindow = nil
         removeWindowObservers()
-    }
-}
-
-// MARK: - SwiftUI bridge
-
-/// 持有锚点 NSView，供 `onHover` 取屏幕坐标。
-private final class MacTooltipAnchorHolder {
-    weak var view: NSView?
-}
-
-private struct MacTooltipAnchorInstaller: NSViewRepresentable {
-    let holder: MacTooltipAnchorHolder
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        holder.view = view
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        holder.view = nsView
-    }
-
-    static func dismantleNSView(_ nsView: NSView, coordinator: ()) {
-        MacTooltipPresenter.hide(for: nsView)
-    }
-}
-
-/// 原生 macOS 风格 Tooltip 视图修饰符
-struct MacTooltipModifier: ViewModifier {
-    let text: String
-    var shortcut: String? = nil
-    var position: MacTooltipPosition = .bottom
-    var delay: Double = 0.1
-
-    /// 用 class 引用保持锚点；`@State` 保证 modifier 重建时不丢实例。
-    @State private var anchorHolder = MacTooltipAnchorHolder()
-
-    func body(content: Content) -> some View {
-        content
-            .background(
-                MacTooltipAnchorInstaller(holder: anchorHolder)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .allowsHitTesting(false)
-            )
-            .onHover { hovering in
-                if hovering {
-                    guard let anchor = anchorHolder.view, anchor.window != nil else { return }
-                    MacTooltipPresenter.scheduleShow(
-                        text: text,
-                        shortcut: shortcut,
-                        anchor: anchor,
-                        position: position,
-                        delay: delay
-                    )
-                } else {
-                    MacTooltipPresenter.hide(for: anchorHolder.view)
-                }
-            }
-            .onDisappear {
-                MacTooltipPresenter.hide(for: anchorHolder.view)
-            }
-    }
-}
-
-extension View {
-    /// 挂载原生 macOS 风格的极速 Tooltip（独立浮层，不裁切、真模糊）。
-    /// - Parameters:
-    ///   - text: 提示标题文本
-    ///   - shortcut: 快捷键文本（如 "⌘0"）
-    ///   - position: 弹出方位 (默认 .bottom)
-    ///   - delay: 悬停出现延迟秒数 (默认 0.1 秒)
-    func macTooltip(
-        _ text: String?,
-        shortcut: String? = nil,
-        position: MacTooltipPosition = .bottom,
-        delay: Double = 0.1
-    ) -> some View {
-        guard let text, !text.isEmpty else { return AnyView(self) }
-        return AnyView(self.modifier(MacTooltipModifier(
-            text: text,
-            shortcut: shortcut,
-            position: position,
-            delay: delay
-        )))
     }
 }

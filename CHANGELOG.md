@@ -11,6 +11,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com). Add a new
 set in the Xcode project.
 
 
+## [1.1.75]
+
+### Added
+
+- Add a permanent project search field to the top of the left sidebar: it filters projects by name, description and path across every group and archived projects (active projects first), shows each result's group — or an orange "Archived" badge — at the end of its row, switches to or unarchives a project on click / `Return` and clears the query with `Esc`.
+
+### Changed
+
+- Move the entire interface to AppKit and drop SwiftUI from the app and its vendored targets: the main window, header tabs, both sidebars, settings, diagnostics and every pane (terminal, browser, source, Markdown WYSIWYG / preview, SVG, image, hex, diff) are now native views, and so are the command palette, Ctrl-Tab switcher, project icon picker and Image Build sheets — the release binary no longer links `SwiftUI.framework`, and same-machine measurements show about 39% faster cold launch, 67% lower steady-state memory footprint, 73% lower idle CPU and a 22% smaller executable, while shortcuts, multi-window routing, live language switching and macOS 27 Liquid Glass surfaces stay as before.
+- Reuse view rows in every long list (projects and groups, file tree, Git changes / history, tasks, processes, ports and system sites), so only visible rows are created, list refreshes keep the scroll position, and dragging a split or pane resizes native frames with a single layout write on mouse-up.
+
+### Fixed
+
+- Fix Liquid Glass edges being clipped on the left sidebar's group tabs and the right sidebar's top tab bar, and align the icon / title of side tab bars, sidebar tool buttons and the empty-state "New Session" button.
+- Fix header tab titles showing an ellipsis while their width is still sufficient.
+- Fix project file search losing matches when `ripgrep` output was split across chunks: replacements now check the original text in place and keep the file's line endings.
+- Fix undo / redo ranges for variable-length hex replacements (a batch replace is a single undo step, and confirmations that go stale are discarded), and make Image Build's overwrite confirmation also cover the other source files exported in the same batch.
+- Keep text typed while a source file is being formatted, let the first layout keep the restored viewport, and fix the Git changes group header truncating its change count.
+
 ## [1.1.74]
 
 ### Changed

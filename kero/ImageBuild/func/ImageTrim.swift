@@ -46,7 +46,7 @@ struct ImageTrimResult: Sendable {
 }
 
 /// 图片透明像素裁剪工具。
-enum ImageTrim {
+nonisolated enum ImageTrim {
     /// 从文件 URL 读取图像并裁剪周围透明像素。
     /// - Parameters:
     ///   - fileURL: 图像文件 URL

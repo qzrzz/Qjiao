@@ -7,7 +7,6 @@ import AppKit
 import Combine
 import GhosttyTheme
 import os
-import SwiftUI
 
 /// The user's light/dark preference. Applied by overriding `NSApp.appearance`,
 /// which drives every window's chrome and which side of the light/dark color
@@ -33,15 +32,6 @@ enum AppTheme: String, CaseIterable, Identifiable {
         case .system: return nil
         case .light: return NSAppearance(named: .aqua)
         case .dark: return NSAppearance(named: .darkAqua)
-        }
-    }
-
-    /// SwiftUI 根视图用的 `preferredColorScheme`；`.system` 为 `nil` 跟随系统。
-    var preferredColorScheme: ColorScheme? {
-        switch self {
-        case .system: return nil
-        case .light: return .light
-        case .dark: return .dark
         }
     }
 }
@@ -253,6 +243,10 @@ enum Theme {
         return GhosttyThemeCatalog.theme(named: name)
     }
 
+    nonisolated static func builtinOrGhosttyIsDark(named name: String) -> Bool? {
+        builtinOrGhosttyDefinition(named: name)?.isDark
+    }
+
     /// 从 CustomThemeStore 同步快照；App 启动与自定义主题增删改后调用。
     @MainActor
     static func reloadCustomThemes(_ themes: [CustomTheme]) {
@@ -446,11 +440,6 @@ enum Theme {
             return theme.surfaceNSColor(elevation: 0.08)
         }
     }
-
-    /// SwiftUI 主文字（跟随当前主题 foreground）。
-    static var primaryColor: Color { Color(nsColor: foreground) }
-    /// SwiftUI 次要文字。
-    static var secondaryColor: Color { Color(nsColor: secondaryForeground) }
 
     static func isDefault(dark: Bool) -> Bool {
         let theme = resolvedDefinition(dark: dark)

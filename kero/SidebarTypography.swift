@@ -4,7 +4,6 @@
 //
 
 import AppKit
-import SwiftUI
 
 /// 应用 chrome 统一字号体系。
 ///
@@ -53,101 +52,8 @@ enum SidebarTypography {
     /// 密排列表/分组行的最小内容高度，避免放大字号后被裁切。
     static var rowMinHeight: CGFloat { max(22, 22 * scale) }
 
-    /// AppKit 测宽用：与 `body()` 同字号的系统字体。
+    /// AppKit 测宽用：与正文同字号的系统字体。
     static var bodyNSFont: NSFont {
         .systemFont(ofSize: bodySize, weight: .regular)
-    }
-
-    /// 面板主标题，默认 semibold。
-    static func title(
-        _ weight: Font.Weight = .semibold,
-        design: Font.Design = .default
-    ) -> Font {
-        .system(size: titleSize, weight: weight, design: design)
-    }
-
-    /// 列表主行文字，默认 regular。
-    static func body(
-        _ weight: Font.Weight = .regular,
-        design: Font.Design = .default
-    ) -> Font {
-        .system(size: bodySize, weight: weight, design: design)
-    }
-
-    /// 次要正文，默认 regular。
-    static func secondary(
-        _ weight: Font.Weight = .regular,
-        design: Font.Design = .default
-    ) -> Font {
-        .system(size: secondarySize, weight: weight, design: design)
-    }
-
-    /// 副标题 / 元信息，默认 regular。
-    static func caption(
-        _ weight: Font.Weight = .regular,
-        design: Font.Design = .default
-    ) -> Font {
-        .system(size: captionSize, weight: weight, design: design)
-    }
-
-    /// 分组标题与密排辅助信息，默认 regular（分组标题传 `.semibold`）。
-    static func section(
-        _ weight: Font.Weight = .regular,
-        design: Font.Design = .default
-    ) -> Font {
-        .system(size: sectionSize, weight: weight, design: design)
-    }
-
-    /// 微标与小图标，默认 medium。
-    static func micro(
-        _ weight: Font.Weight = .medium,
-        design: Font.Design = .default
-    ) -> Font {
-        .system(size: microSize, weight: weight, design: design)
-    }
-
-    /// 紧凑符号（如 xmark、continue 芯片），默认 semibold。
-    static func compact(_ weight: Font.Weight = .semibold) -> Font {
-        .system(size: compactSize, weight: weight)
-    }
-
-    /// 分组折叠箭头，默认 semibold。
-    static func chevron(_ weight: Font.Weight = .semibold) -> Font {
-        .system(size: chevronSize, weight: weight)
-    }
-
-    /// 整页空状态图标，默认 light。
-    static func emptyIcon(_ weight: Font.Weight = .light) -> Font {
-        .system(size: emptyIconSize, weight: weight)
-    }
-
-    /// 列表内空状态图标，默认 light。
-    static func emptyInlineIcon(_ weight: Font.Weight = .light) -> Font {
-        .system(size: emptyInlineIconSize, weight: weight)
-    }
-
-    /// 左侧项目列表 SF Symbol，默认 medium。
-    static func listIcon(_ weight: Font.Weight = .medium) -> Font {
-        .system(size: listIconSize, weight: weight)
-    }
-
-    /// 左侧项目列表 Emoji。
-    static func listEmoji() -> Font {
-        .system(size: listEmojiSize)
-    }
-
-    /// 图标选择器中等预览。
-    static func pickerIcon(_ weight: Font.Weight = .regular) -> Font {
-        .system(size: pickerIconSize, weight: weight)
-    }
-
-    /// 图标选择器网格项。
-    static func pickerGridIcon(_ weight: Font.Weight = .regular) -> Font {
-        .system(size: pickerGridIconSize, weight: weight)
-    }
-
-    /// 图标选择器 Emoji 大预览。
-    static func pickerEmojiPreview() -> Font {
-        .system(size: pickerEmojiPreviewSize)
     }
 }

@@ -5,56 +5,24 @@
 //  Created by Luca Chen on 18.02.26.
 //
 
-// Brings the editor into SwiftUI and wires up the text view with the
-// right setup, styling, and callbacks.
-//
-// Public selection / replacement value types live in
-// `NativeTextViewSelectionTypes.swift`.
-import SwiftUI
 import AppKit
 
-/// SwiftUI bridge for MarkdownEngine's AppKit-backed editor.
-///
-/// Wraps a TextKit 2 `NSTextView` inside an `NSScrollView` and exposes a
-/// SwiftUI-friendly API of bindings (text, link state, replacement requests)
-/// and callback closures (link clicks, caret movement, inline-selection and
-/// code-block change notifications). All visual styling and external
-/// dependencies are routed through ``MarkdownEditorConfiguration``.
-///
-/// ### Fit-to-content height
-///
-/// Set ``MarkdownEditorConfiguration/heightBehavior`` to `.fitsContent` to
-/// make the editor report its content height to SwiftUI instead of scrolling
-/// internally. Wrap the editor in a `ScrollView` so the page scrolls:
-///
-/// ```swift
-/// ScrollView {
-///     NativeTextViewWrapper(
-///         text: $text,
-///         configuration: .init(heightBehavior: .fitsContent)
-///     )
-/// }
-/// ```
-///
-/// In `.fitsContent` mode the editor grows/shrinks per keystroke, scroll-
-/// wheel events pass through to the enclosing scroller, and caret visibility
-/// propagates to the enclosing (page-level) scroll view. The reading column
-/// (`readingWidth`) composes naturally. See ``MarkdownEditorConfiguration/HeightBehavior``
-/// for the full behavior contract and trade-offs.
-public struct NativeTextViewWrapper: NSViewRepresentable {
+/// Configures a native Markdown scroll view and its TextKit 2 coordinator.
+@MainActor
+public struct NativeTextViewWrapper {
     public typealias Coordinator = NativeTextViewCoordinator
     public typealias NSViewType = NSScrollView
 
     /// Two-way binding to the document text in storage form
     /// (`[[Name|<id>]]` for wiki-links). The engine keeps display and
     /// storage forms in sync internally.
-    @Binding public var text: String
+    @MarkdownEditorBinding public var text: String
     /// Becomes `true` while the caret is inside a `[[Name]]` link's content
     /// range, so embedders can show a contextual UI (e.g. a popover).
-    @Binding public var isWikiLinkActive: Bool
+    @MarkdownEditorBinding public var isWikiLinkActive: Bool
     /// Push a replacement into the editor by setting this to a non-nil value;
     /// the engine applies it on the next update and then clears the binding.
-    @Binding public var pendingInlineReplacement: InlineReplacementRequest?
+    @MarkdownEditorBinding public var pendingInlineReplacement: InlineReplacementRequest?
     /// The full editor configuration (theme + services + style toggles). Engine
     /// embedders construct this themselves and pass it in; the wrapper does
     /// not read UserDefaults or know about app-specific colors/services.
@@ -103,7 +71,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
     public var onDirectiveCompletion: ((DirectiveCompletionContext?) -> Void)?
     /// Commit a picked directive completion. The engine applies it, places the
     /// caret, and clears the binding.
-    @Binding public var pendingDirectiveCompletion: DirectiveCompletionRequest?
+    @MarkdownEditorBinding public var pendingDirectiveCompletion: DirectiveCompletionRequest?
     /// Fires when the set of visible code blocks changes, so embedders can
     /// overlay copy buttons (see ``CodeBlockButton``).
     public var onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)?
@@ -117,13 +85,8 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
     /// it sits below the header band and tracks its expand/collapse animation.
     public var placeholder: NSAttributedString?
 
-    /// SwiftUI header hosted above the body and scrolling with it. The engine owns
-    /// an `NSHostingView`, reserves its (intrinsic) height at the top of the text
-    /// content, and refreshes the hosted content on every SwiftUI update. The header
-    /// is a sibling of the text view in the scrolled container, so it is fully
-    /// interactive. Inject any required SwiftUI environment into this content
-    /// before passing it in.
-    public var header: AnyView?
+    /// Optional native header that scrolls above the text.
+    public var header: NSView?
     /// Visible header height when collapsed — typically just the top row. Content
     /// below this is clipped. The embedder measures and supplies it so the top row
     /// stays fully visible while the lower content reveals/hides.
@@ -150,9 +113,9 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
     public var isCursorExcluded: ((CGPoint) -> Bool)?
 
     public init(
-        text: Binding<String>,
-        isWikiLinkActive: Binding<Bool> = .constant(false),
-        pendingInlineReplacement: Binding<InlineReplacementRequest?> = .constant(nil),
+        text: MarkdownEditorBinding<String>,
+        isWikiLinkActive: MarkdownEditorBinding<Bool> = .constant(false),
+        pendingInlineReplacement: MarkdownEditorBinding<InlineReplacementRequest?> = .constant(nil),
         configuration: MarkdownEditorConfiguration = .default,
         fontName: String = "SF Pro",
         fontSize: CGFloat = 16,
@@ -166,11 +129,11 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         onInlineSelectionChange: ((InlineSelectionState?) -> Void)? = nil,
         onInlinePreviewKey: ((InlinePreviewKey) -> Bool)? = nil,
         onDirectiveCompletion: ((DirectiveCompletionContext?) -> Void)? = nil,
-        pendingDirectiveCompletion: Binding<DirectiveCompletionRequest?> = .constant(nil),
+        pendingDirectiveCompletion: MarkdownEditorBinding<DirectiveCompletionRequest?> = .constant(nil),
         onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil,
         onSpellCheckingPolicyChanged: ((SpellCheckingPolicy) -> Void)? = nil,
         placeholder: NSAttributedString? = nil,
-        header: AnyView? = nil,
+        header: NSView? = nil,
         headerCollapsedHeight: CGFloat = 0,
         headerExpanded: Bool = true,
         retainedScrollDocumentIds: Set<String>? = nil,
@@ -207,28 +170,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         self.isCursorExcluded = isCursorExcluded
     }
 
-    public func sizeThatFits(
-        _ proposal: ProposedViewSize,
-        nsView: NSScrollView,
-        context: Context
-    ) -> CGSize? {
-        guard configuration.heightBehavior == .fitsContent,
-              let container = nsView.documentView as? NativeTextViewContainer else {
-            return nil
-        }
-        let width = proposal.width ?? nsView.contentView.bounds.width
-        // Height is taken from the most recent layout pass rather than re-measured
-        // at `proposal.width`. Re-measuring TextKit content at a speculative width
-        // inside sizeThatFits risks layout loops (TextKit relayout → frame change →
-        // sizeThatFits re-entry) and is expensive for large documents. In practice
-        // SwiftUI calls sizeThatFits after the view has already been laid out at the
-        // proposed width, and `invalidateIntrinsicContentSize` in
-        // `applyManagedFrameSize` ensures SwiftUI re-queries after every width-driven
-        // relayout, so the returned height stays correct.
-        return CGSize(width: width, height: container.scrollableContentHeight)
-    }
-
-    public func makeNSView(context: Context) -> NSScrollView {
+    public func makeScrollView(coordinator: Coordinator) -> NSScrollView {
         let scrollView = ClampedScrollView()
         scrollView.fitsContent = configuration.heightBehavior == .fitsContent
         scrollView.borderType = .noBorder
@@ -267,20 +209,20 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         textContainer.heightTracksTextView = false
 
         let layoutDelegate = MarkdownLayoutManagerDelegate()
-        context.coordinator.layoutDelegate = layoutDelegate
+        coordinator.layoutDelegate = layoutDelegate
         textLayoutManager.delegate = layoutDelegate
         textView.configuration = configuration
         textView.overscrollPercent = configuration.overscroll.percent
         textView.maxOverscrollPoints = configuration.overscroll.maxPoints
         textView.minOverscrollPoints = configuration.overscroll.minPoints
-        context.coordinator.configuration = configuration
+        coordinator.configuration = configuration
         textView.insertionPointColor = configuration.theme.bodyText
         textView.isEditable = isEditable
         textView.isSelectable = true
         textView.isRichText = true
         let initialState = WikiLinkService.makeDisplayState(from: text) { configuration.services.wikiLinks.name(forID: $0) }
         textView.string = initialState.display
-        textView.delegate = context.coordinator
+        textView.delegate = coordinator
         textView.isVerticallyResizable = true
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.postsFrameChangedNotifications = true
@@ -311,7 +253,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         }
         // Create TextKit 2 layout bridge
         let bridge = LayoutBridge(textLayoutManager)
-        context.coordinator.layoutBridge = bridge
+        coordinator.layoutBridge = bridge
         textView.layoutBridge = bridge
 
         // The document view is ALWAYS a container (`NativeTextViewContainer`) hosting
@@ -338,15 +280,15 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         scrollView.clampToInsets()
         scrollView.reflectScrolledClipView(scrollView.contentView)
 
-        context.coordinator.textView = textView
-        context.coordinator.wikiLinkMetadata = initialState.metadata
-        context.coordinator.onCaretRectChange = onCaretRectChange
-        context.coordinator.onTextMutation = onTextMutation
-        context.coordinator.onBuildContextMenu = onBuildContextMenu
-        context.coordinator.onInlineSelectionChange = onInlineSelectionChange
-        context.coordinator.onInlinePreviewKey = onInlinePreviewKey
-        context.coordinator.onDirectiveCompletion = onDirectiveCompletion
-        context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
+        coordinator.textView = textView
+        coordinator.wikiLinkMetadata = initialState.metadata
+        coordinator.onCaretRectChange = onCaretRectChange
+        coordinator.onTextMutation = onTextMutation
+        coordinator.onBuildContextMenu = onBuildContextMenu
+        coordinator.onInlineSelectionChange = onInlineSelectionChange
+        coordinator.onInlinePreviewKey = onInlinePreviewKey
+        coordinator.onDirectiveCompletion = onDirectiveCompletion
+        coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
 
         textView.recalcOverscroll(for: scrollView)
         textView.setPlaceholder(placeholder)
@@ -356,7 +298,10 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         }
         scrollView.contentView.postsBoundsChangedNotifications = true
         var lastObservedViewportWidth = scrollView.contentView.bounds.width
-        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: scrollView.contentView, queue: nil) { _ in
+        coordinator.viewportObservers.append(NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification, object: scrollView.contentView, queue: nil
+        ) { [weak scrollView, weak textView, weak coordinator] _ in
+            guard let scrollView, let textView, let coordinator else { return }
             // Refresh code-block overlays only on real viewport width changes, not on TextKit height-only echoes during typing.
             let newWidth = scrollView.contentView.bounds.width
             if abs(newWidth - lastObservedViewportWidth) > 0.5 {
@@ -368,8 +313,8 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
                 if textView.configuration.readingWidth != nil {
                     textView.centerReadingColumn(forClipWidth: newWidth)
                 }
-                context.coordinator.didEnsureLayoutForCurrentDocument = false
-                context.coordinator.updateCodeBlockSelection(textView: textView)
+                coordinator.didEnsureLayoutForCurrentDocument = false
+                coordinator.updateCodeBlockSelection(textView: textView)
             }
             // Only react with overscroll recalc when the viewport itself resizes
             // (window resize). Without this guard, TextKit-induced frame changes echo
@@ -393,61 +338,64 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             guard abs(container.frame.height - scrollView.contentView.bounds.height) > 1 else { return }
             textView.recalcOverscroll(for: scrollView)
             scrollView.clampToInsets()
-        }
-        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: nil) { _ in
+        })
+        coordinator.viewportObservers.append(NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: nil
+        ) { [weak scrollView, weak textView, weak coordinator] _ in
+            guard let scrollView, let textView, let coordinator else { return }
             textView.ensureVisibleLayout()
-            if context.coordinator.isWritingToolsActive {
-                context.coordinator.fixWritingToolsChildWindowIfNeeded(textView: textView)
+            if coordinator.isWritingToolsActive {
+                coordinator.fixWritingToolsChildWindowIfNeeded(textView: textView)
             }
             scrollView.clampToInsets()
-            context.coordinator.refreshActiveLinkCaretRect()
-            context.coordinator.updateCodeBlockSelection(textView: textView)
-        }
-        reconcileHeader(textView: textView, context: context)
+            coordinator.refreshActiveLinkCaretRect()
+            coordinator.updateCodeBlockSelection(textView: textView)
+        })
+        reconcileHeader(textView: textView, coordinator: coordinator)
         return scrollView
     }
 
-    public func updateNSView(_ nsView: NSScrollView, context: Context) {
+    public func updateScrollView(_ nsView: NSScrollView, coordinator: Coordinator) {
         guard let textView = nsView.nativeTextView else {
             return
         }
-        reconcileHeader(textView: textView, context: context)
+        reconcileHeader(textView: textView, coordinator: coordinator)
 
-        let isNodeSwitch = context.coordinator.documentId != documentId
+        let isNodeSwitch = coordinator.documentId != documentId
 
         // Refreshed here, not with the other callbacks at the bottom — teardown has
         // to reach the CURRENT closures even when the pass below returns early.
-        context.coordinator.onPersistScrollOffset = onPersistScrollOffset
-        context.coordinator.restoreScrollOffset = restoreScrollOffset
+        coordinator.onPersistScrollOffset = onPersistScrollOffset
+        coordinator.restoreScrollOffset = restoreScrollOffset
 
         // Drop remembered offsets for documents no longer retained (always keep
         // the current one). Only rebuilds the dict when something must go.
         if let retained = retainedScrollDocumentIds {
-            let needsPrune = context.coordinator.scrollOffsets.keys.contains { key in
+            let needsPrune = coordinator.scrollOffsets.keys.contains { key in
                 key != documentId && !retained.contains(key)
             }
             if needsPrune {
-                context.coordinator.scrollOffsets = context.coordinator.scrollOffsets.filter {
+                coordinator.scrollOffsets = coordinator.scrollOffsets.filter {
                     $0.key == documentId || retained.contains($0.key)
                 }
             }
             // Evict undo stacks + content snapshots for documents no longer
             // retained (keep the current one); clear actions before dropping.
-            let staleUndoKeys = Set(context.coordinator.undoManagers.keys)
-                .union(context.coordinator.undoContentSnapshots.keys)
+            let staleUndoKeys = Set(coordinator.undoManagers.keys)
+                .union(coordinator.undoContentSnapshots.keys)
                 .filter { key in
                     key != documentId && key != "__default__" && !retained.contains(key)
                 }
             for key in staleUndoKeys {
-                context.coordinator.undoManagers[key]?.removeAllActions()
-                context.coordinator.undoManagers.removeValue(forKey: key)
-                context.coordinator.undoContentSnapshots.removeValue(forKey: key)
+                coordinator.undoManagers[key]?.removeAllActions()
+                coordinator.undoManagers.removeValue(forKey: key)
+                coordinator.undoContentSnapshots.removeValue(forKey: key)
             }
         }
 
         let wtActive: Bool = {
             if #available(macOS 15.0, *), textView.isWritingToolsActive { return true }
-            return context.coordinator.isWritingToolsActive
+            return coordinator.isWritingToolsActive
         }()
 
         if wtActive && isNodeSwitch {
@@ -455,7 +403,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             // WT session so it doesn't overwrite the wrong node.
             // Keep wtStartDocumentId so textViewWritingToolsDidEnd can detect the
             // node mismatch and discard the results.
-            context.coordinator.isWritingToolsActive = false
+            coordinator.isWritingToolsActive = false
         } else if wtActive {
             // WT active on the same node — don't interfere with the session.
             // Note: this skips the heightBehavior sync below, so a heightBehavior
@@ -475,7 +423,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             clamped.fitsContent = configuration.heightBehavior == .fitsContent
         }
         textView.configuration.heightBehavior = configuration.heightBehavior
-        context.coordinator.configuration.heightBehavior = configuration.heightBehavior
+        coordinator.configuration.heightBehavior = configuration.heightBehavior
         let desiredVerticalScroller = configuration.heightBehavior.wantsVerticalScroller(for: configuration.scrollers)
         if nsView.hasVerticalScroller != desiredVerticalScroller {
             nsView.hasVerticalScroller = desiredVerticalScroller
@@ -496,16 +444,15 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // Sync rawSourceMode; a flip rebuilds in the new presentation. It
         // changes display text ([[Name]] ↔ [[Name|UUID]]), so drop the doc's
         // undo stack — surviving actions would replay at stale ranges.
-        let rawSourceModeChanged = context.coordinator.configuration.rawSourceMode != configuration.rawSourceMode
+        let rawSourceModeChanged = coordinator.configuration.rawSourceMode != configuration.rawSourceMode
         if rawSourceModeChanged {
-            context.coordinator.configuration.rawSourceMode = configuration.rawSourceMode
+            coordinator.configuration.rawSourceMode = configuration.rawSourceMode
             textView.configuration.rawSourceMode = configuration.rawSourceMode
             textView.breakUndoCoalescing()
-            context.coordinator.undoManagers[documentId]?.removeAllActions()
-            context.coordinator.didInitialFormatting = false
+            coordinator.undoManagers[documentId]?.removeAllActions()
+            coordinator.didInitialFormatting = false
             // isWikiLinkActive is a SwiftUI binding — defer off the update pass
             // to avoid "Modifying state during view update".
-            let coordinator = context.coordinator
             DispatchQueue.main.async { coordinator.isWikiLinkActive = false }
         }
         // Sync the input-behavior toggles (auto-close pairs, list helpers).
@@ -514,7 +461,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // until the editor was rebuilt. Plain assignment: a tiny value struct,
         // and no rebuild is needed for it to take effect.
         textView.configuration.lists = configuration.lists
-        context.coordinator.configuration.lists = configuration.lists
+        coordinator.configuration.lists = configuration.lists
         // Sync registered extensions (inline spans + fenced blocks) and directives. A change alters
         // the GRAMMAR (tokens differ under the new registry), so the coordinator's parsed
         // cache must drop before the restyle — the parse-layer memos invalidate
@@ -524,17 +471,17 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // which means the directive list has to be copied here as well, or the restyle it triggers
         // runs against the old one.
         let newExtensionFingerprint = configuration.extensionRegistry.fingerprint
-        if newExtensionFingerprint != context.coordinator.configuration.extensionRegistry.fingerprint {
-            context.coordinator.configuration.extensions = configuration.extensions
+        if newExtensionFingerprint != coordinator.configuration.extensionRegistry.fingerprint {
+            coordinator.configuration.extensions = configuration.extensions
             textView.configuration.extensions = configuration.extensions
-            context.coordinator.configuration.directives = configuration.directives
+            coordinator.configuration.directives = configuration.directives
             textView.configuration.directives = configuration.directives
-            context.coordinator.configuration.directiveSettings = configuration.directiveSettings
+            coordinator.configuration.directiveSettings = configuration.directiveSettings
             textView.configuration.directiveSettings = configuration.directiveSettings
-            context.coordinator.cachedParsedDocument = nil
+            coordinator.cachedParsedDocument = nil
             let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
             if fullRange.length > 0 {
-                context.coordinator.restyleParagraphs([fullRange], in: textView)
+                coordinator.restyleParagraphs([fullRange], in: textView)
             }
         }
         // Reading column centers by POSITION (container subview), so the text inset is constant.
@@ -552,12 +499,12 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // embedder is the source of truth.
         let newImageFingerprint = configuration.services.images.fingerprint()
         let newWikiFingerprint = configuration.services.wikiLinks.fingerprint()
-        let imageChanged = newImageFingerprint != context.coordinator.lastImageFingerprint
-        let wikiChanged = newWikiFingerprint != context.coordinator.lastWikiFingerprint
+        let imageChanged = newImageFingerprint != coordinator.lastImageFingerprint
+        let wikiChanged = newWikiFingerprint != coordinator.lastWikiFingerprint
         if imageChanged || wikiChanged {
-            context.coordinator.lastImageFingerprint = newImageFingerprint
-            context.coordinator.lastWikiFingerprint = newWikiFingerprint
-            context.coordinator.configuration.services = configuration.services
+            coordinator.lastImageFingerprint = newImageFingerprint
+            coordinator.lastWikiFingerprint = newWikiFingerprint
+            coordinator.configuration.services = configuration.services
             textView.configuration.services = configuration.services
             // Only an image change needs a layout re-measure; a wiki-link rename is style-only.
             if imageChanged, let tlm = textView.textLayoutManager {
@@ -566,7 +513,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             // Restyle live tv content — full rebuild would clobber paste-fresh embeds when `text` binding hasn't caught up.
             let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
             if fullRange.length > 0 {
-                context.coordinator.restyleParagraphs([fullRange], in: textView)
+                coordinator.restyleParagraphs([fullRange], in: textView)
             }
         }
         textView.isEditable = isEditable
@@ -574,13 +521,13 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // Keep the caret ink the selection handler resolved (an extension span
         // can invert it); a plain bodyText reset here stomps it on every pass.
         textView.insertionPointColor = isEditable
-            ? (context.coordinator.resolvedCaretColor ?? context.coordinator.configuration.theme.bodyText)
+            ? (coordinator.resolvedCaretColor ?? coordinator.configuration.theme.bodyText)
             : .clear
-        let fontChanged = (context.coordinator.fontName != fontName) || (context.coordinator.fontSize != fontSize)
+        let fontChanged = (coordinator.fontName != fontName) || (coordinator.fontSize != fontSize)
         if let pendingDirectiveCompletion {
             if pendingDirectiveCompletion.documentId == documentId,
-               context.coordinator.lastAppliedDirectiveCompletionID != pendingDirectiveCompletion.id {
-                context.coordinator.applyDirectiveCompletion(pendingDirectiveCompletion, to: textView)
+               coordinator.lastAppliedDirectiveCompletionID != pendingDirectiveCompletion.id {
+                coordinator.applyDirectiveCompletion(pendingDirectiveCompletion, to: textView)
             }
             DispatchQueue.main.async {
                 if self.pendingDirectiveCompletion?.id == pendingDirectiveCompletion.id {
@@ -591,8 +538,8 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         }
         if let pendingInlineReplacement {
             if pendingInlineReplacement.documentId == documentId,
-               context.coordinator.lastAppliedInlineReplacementID != pendingInlineReplacement.id {
-                context.coordinator.applyInlineReplacement(pendingInlineReplacement, to: textView)
+               coordinator.lastAppliedInlineReplacementID != pendingInlineReplacement.id {
+                coordinator.applyInlineReplacement(pendingInlineReplacement, to: textView)
             }
             DispatchQueue.main.async {
                 if self.pendingInlineReplacement?.id == pendingInlineReplacement.id {
@@ -601,21 +548,21 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             }
             return
         }
-        if context.coordinator.didInitialFormatting
-            && context.coordinator.lastSyncedText == text
+        if coordinator.didInitialFormatting
+            && coordinator.lastSyncedText == text
             && !fontChanged {
             return
         }
         if fontChanged {
-            context.coordinator.didInitialFormatting = false
+            coordinator.didInitialFormatting = false
         }
         if isNodeSwitch {
             // Save the outgoing document's scroll position — unless it just left
             // the retained set, in which case let it reset to top next time.
-            if let outgoingId = context.coordinator.documentId {
+            if let outgoingId = coordinator.documentId {
                 let offsetY = nsView.contentView.bounds.origin.y
                 if retainedScrollDocumentIds?.contains(outgoingId) ?? true {
-                    context.coordinator.scrollOffsets[outgoingId] = offsetY
+                    coordinator.scrollOffsets[outgoingId] = offsetY
                 }
                 // The embedder's store applies its own retention — it is asked live,
                 // so it can see what the snapshot above was taken too early to know.
@@ -624,8 +571,8 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             // Snapshot the outgoing document's content (storage form) so a later
             // switch-back can detect a file rewritten while it was backgrounded.
             // `lastSyncedText` still holds the outgoing content here.
-            if let outgoingId = context.coordinator.documentId {
-                context.coordinator.undoContentSnapshots[outgoingId] = context.coordinator.lastSyncedText
+            if let outgoingId = coordinator.documentId {
+                coordinator.undoContentSnapshots[outgoingId] = coordinator.lastSyncedText
             }
             // Per-document undo: close the OUTGOING document's open coalescing group
             // (while its manager is still active), then switch the active documentId so
@@ -633,14 +580,14 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             // no longer clear undo here — that `removeAllActions()` is what killed Cmd+Z
             // across a file switch.
             textView.breakUndoCoalescing()
-            context.coordinator.documentId = documentId
-            context.coordinator.armScrollRestore(for: documentId)
+            coordinator.documentId = documentId
+            coordinator.armScrollRestore(for: documentId)
             // Drop the incoming document's undo stack if its text changed while
             // switched away — its recorded ranges are now stale.
-            context.coordinator.invalidateUndoIfContentDiverged(for: documentId, incomingText: text)
-            context.coordinator.didInitialFormatting = false
-            context.coordinator.didEnsureLayoutForCurrentDocument = false
-            context.coordinator.resetImageEmbedState()
+            coordinator.invalidateUndoIfContentDiverged(for: documentId, incomingText: text)
+            coordinator.didInitialFormatting = false
+            coordinator.didEnsureLayoutForCurrentDocument = false
+            coordinator.resetImageEmbedState()
             // Drop old document's wide-table overlays synchronously.
             textView.removeAllWideTableOverlays()
             // Park at top during the rebuild; the new document's own saved offset
@@ -665,9 +612,9 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
 
         // Sync coordinator's font fields BEFORE the rebuild so the helper
         // reads the current values from the View struct.
-        context.coordinator.fontName = fontName
-        context.coordinator.fontSize = fontSize
-        context.coordinator.rebuildTextStorageAndStyle(
+        coordinator.fontName = fontName
+        coordinator.fontSize = fontSize
+        coordinator.rebuildTextStorageAndStyle(
             textView,
             from: text,
             invalidateLayout: isNodeSwitch || rawSourceModeChanged
@@ -678,9 +625,9 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // it in range if the document got shorter. Latched rather than gated on
         // `isNodeSwitch`, because a remount is not a switch and its first pass still
         // carries the embedder's empty buffer — the clamp would pull it back to top.
-        if context.coordinator.pendingScrollRestoreDocumentId == documentId {
-            context.coordinator.pendingScrollRestoreAttempts -= 1
-            let saved = restoreScrollOffset?(documentId) ?? context.coordinator.scrollOffsets[documentId]
+        if coordinator.pendingScrollRestoreDocumentId == documentId {
+            coordinator.pendingScrollRestoreAttempts -= 1
+            let saved = restoreScrollOffset?(documentId) ?? coordinator.scrollOffsets[documentId]
             if let savedY = saved {
                 nsView.contentView.scroll(to: NSPoint(x: nsView.contentView.bounds.origin.x, y: savedY))
                 nsView.reflectScrolledClipView(nsView.contentView)
@@ -707,28 +654,36 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
                     // coming (measured: two passes, both viewportH=0, then nothing, with
                     // the latch left armed forever and teardown refusing to save).
                     (nsView as? ClampedScrollView)?.armScrollRestore(to: savedY)
-                    context.coordinator.pendingScrollRestoreDocumentId = nil
-                } else if landed || !text.isEmpty || context.coordinator.pendingScrollRestoreAttempts <= 0 {
-                    context.coordinator.pendingScrollRestoreDocumentId = nil
+                    coordinator.pendingScrollRestoreDocumentId = nil
+                } else if landed || !text.isEmpty || coordinator.pendingScrollRestoreAttempts <= 0 {
+                    coordinator.pendingScrollRestoreDocumentId = nil
                 }
             } else {
-                context.coordinator.pendingScrollRestoreDocumentId = nil
+                coordinator.pendingScrollRestoreDocumentId = nil
             }
         }
         // Document rebuilds bypass textDidChange — re-derive emptiness here.
         textView.refreshPlaceholderVisibility()
         DispatchQueue.main.async {
-            context.coordinator.updateCodeBlockSelection(textView: textView)
+            coordinator.updateCodeBlockSelection(textView: textView)
         }
 
-        context.coordinator.onCaretRectChange = onCaretRectChange
-        context.coordinator.onTextMutation = onTextMutation
-        context.coordinator.onBuildContextMenu = onBuildContextMenu
-        context.coordinator.onInlineSelectionChange = onInlineSelectionChange
-        context.coordinator.onInlinePreviewKey = onInlinePreviewKey
-        context.coordinator.onDirectiveCompletion = onDirectiveCompletion
-        context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
-        context.coordinator.didInitialFormatting = true
+        coordinator.onCaretRectChange = onCaretRectChange
+        coordinator.onTextMutation = onTextMutation
+        coordinator.onBuildContextMenu = onBuildContextMenu
+        coordinator.onInlineSelectionChange = onInlineSelectionChange
+        coordinator.onInlinePreviewKey = onInlinePreviewKey
+        coordinator.onDirectiveCompletion = onDirectiveCompletion
+        coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
+        coordinator.didInitialFormatting = true
+    }
+
+    public static func setFocusHandler(in scrollView: NSScrollView, _ handler: @escaping () -> Void) {
+        scrollView.nativeTextView?.onFocused = handler
+    }
+
+    public static func textView(in scrollView: NSScrollView) -> NSTextView? {
+        scrollView.nativeTextView
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -764,7 +719,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
     /// The editor can go away without a document switch — an embedder routing to a
     /// different screen — and that is the only moment left to record where the
     /// reader was; the coordinator's own offsets die with it.
-    public static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+    public static func persistScrollOffset(_ nsView: NSScrollView, coordinator: Coordinator) {
         // A restore still pending means the reader was never put back where they
         // were — recording the current offset would overwrite the good one with
         // the mid-load position.
@@ -787,8 +742,8 @@ private extension NativeTextViewWrapper {
     /// internal scrolling), so the collapse never triggers. Combining a
     /// collapsing header with `.fitsContent` is allowed but the collapse
     /// behavior is not meaningful.
-    func reconcileHeader(textView: NSTextView, context: Context) {
-        let coord = context.coordinator
+    func reconcileHeader(textView: NSTextView, coordinator: Coordinator) {
+        let coord = coordinator
         guard let container = (textView as? NativeTextView)?.superview as? NativeTextViewContainer else { return }
 
         guard let header else {
